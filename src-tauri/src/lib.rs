@@ -1,11 +1,37 @@
 use mc_launcher_core::{
-    prelude::{InstallRequest, Launcher, ProgressEvent},
+    account::Account,
+    core::version::VersionJson,
+    prelude::{InstallRequest, LaunchOptions, Launcher, ProgressEvent},
     progress::InstallStage,
 };
 use serde::Serialize;
+use std::{
+    collections::HashSet,
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use tauri::{AppHandle, Emitter, Manager};
 
+mod java_runtime;
 mod microsoft_auth;
+
+#[derive(Default)]
+struct MinecraftLaunchState {
+    is_running: Arc<AtomicBool>,
+}
+
+struct ResetMinecraftLaunchState(Arc<AtomicBool>);
+
+impl Drop for ResetMinecraftLaunchState {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +47,13 @@ struct InstallProgressUpdate {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InstallProfileResult {
+    profile_id: String,
+    version_id: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MinecraftProcessStarted {
     profile_id: String,
     version_id: String,
 }
@@ -57,6 +90,199 @@ fn validate_version_id(version_id: &str) -> Result<(), String> {
     } else {
         Err("Identifiant de version Minecraft invalide.".to_string())
     }
+}
+
+fn parse_java_major_version(output: &str) -> Option<i32> {
+    let version = output.lines().find_map(|line| {
+        let opening_quote = line.find('"')?;
+        let version_start = &line[opening_quote + 1..];
+        let closing_quote = version_start.find('"')?;
+        Some(&version_start[..closing_quote])
+    })?;
+    let first_part = version.split('.').next()?;
+    let major_part = if first_part == "1" {
+        version.split('.').nth(1)?
+    } else {
+        first_part
+    };
+    let major_digits = major_part
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect::<String>();
+
+    major_digits.parse().ok()
+}
+
+fn read_java_major_version(executable: &Path) -> Result<i32, String> {
+    let output = Command::new(executable)
+        .arg("-version")
+        .output()
+        .map_err(|error| {
+            format!(
+                "Impossible de vérifier Java depuis {} : {error}",
+                executable.display()
+            )
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "La vérification de Java depuis {} a échoué avec le statut {:?}.",
+            executable.display(),
+            output.status
+        ));
+    }
+
+    let version_output = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    parse_java_major_version(&version_output).ok_or_else(|| {
+        format!(
+            "La version Java de {} n’a pas pu être lue.",
+            executable.display()
+        )
+    })
+}
+
+fn find_java_executable(required_major_version: Option<i32>) -> Result<PathBuf, String> {
+    let executable_name = if cfg!(windows) { "java.exe" } else { "java" };
+    let mut candidates = Vec::new();
+
+    if let Some(java_home) = env::var_os("JAVA_HOME") {
+        candidates.push(PathBuf::from(java_home).join("bin").join(executable_name));
+    }
+    if let Some(path) = env::var_os("PATH") {
+        candidates.extend(
+            env::split_paths(&path)
+                .filter(|directory| !directory.as_os_str().is_empty())
+                .map(|directory| directory.join(executable_name)),
+        );
+    }
+
+    let mut checked = HashSet::new();
+    let mut detected_versions = Vec::new();
+    let mut probe_errors = Vec::new();
+
+    for candidate in candidates {
+        if !checked.insert(candidate.clone()) || !candidate.is_file() {
+            continue;
+        }
+
+        let major_version = match read_java_major_version(&candidate) {
+            Ok(version) => version,
+            Err(error) => {
+                probe_errors.push(error);
+                continue;
+            }
+        };
+        detected_versions.push(major_version);
+
+        if required_major_version.is_some_and(|required| required != major_version) {
+            continue;
+        }
+
+        return Ok(prefer_windowless_java(candidate));
+    }
+
+    detected_versions.sort_unstable();
+    detected_versions.dedup();
+    let detected = if detected_versions.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Versions détectées : {}.",
+            detected_versions
+                .iter()
+                .map(i32::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let details = if probe_errors.is_empty() {
+        String::new()
+    } else {
+        format!(" Détails : {}.", probe_errors.join("; "))
+    };
+
+    match required_major_version {
+        Some(required) => Err(format!(
+            "Cette version de Minecraft nécessite Java {required}. Configure une installation compatible dans JAVA_HOME ou PATH.{detected}{details}"
+        )),
+        None => Err(format!(
+            "Java est introuvable. Installe-le et configure JAVA_HOME ou PATH.{details}"
+        )),
+    }
+}
+
+fn prefer_windowless_java(java_executable: PathBuf) -> PathBuf {
+    if cfg!(windows) {
+        let javaw_executable = java_executable.with_file_name("javaw.exe");
+        if javaw_executable.is_file() {
+            return javaw_executable;
+        }
+    }
+    java_executable
+}
+
+fn validate_java_component(component: &str) -> Result<(), String> {
+    let valid = !component.is_empty()
+        && component.len() <= 64
+        && component != "."
+        && component != ".."
+        && component
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || ".-_".contains(character));
+
+    if valid {
+        Ok(())
+    } else {
+        Err("Composant de runtime Java invalide.".to_string())
+    }
+}
+
+fn supports_mojang_java_runtime(os: &str, arch: &str) -> bool {
+    java_runtime::supports_platform(os, arch)
+}
+
+fn ensure_java_runtime(
+    minecraft_dir: &Path,
+    version: &VersionJson,
+    on_install: impl FnOnce(),
+) -> Result<Option<PathBuf>, String> {
+    let Some(java_version) = version.java_version.as_ref() else {
+        return Ok(None);
+    };
+    validate_java_component(&java_version.component)?;
+    if !supports_mojang_java_runtime(env::consts::OS, env::consts::ARCH) {
+        return Err(format!(
+            "L’installation automatique de Java n’est pas encore disponible pour {} sur {}.",
+            env::consts::ARCH,
+            env::consts::OS
+        ));
+    }
+
+    let required_major_version = java_version.major_version;
+    if let Some(executable) =
+        mc_launcher_core::runtime::get_executable_path(&java_version.component, minecraft_dir)
+    {
+        if executable.is_file()
+            && read_java_major_version(&executable).ok() == Some(required_major_version)
+        {
+            return Ok(Some(executable));
+        }
+    }
+
+    on_install();
+    let executable =
+        java_runtime::install_mojang_java_runtime(&java_version.component, minecraft_dir)?;
+    let installed_major_version = read_java_major_version(&executable)?;
+    if installed_major_version != required_major_version {
+        return Err(format!(
+            "Le runtime Java installé est en version {installed_major_version}, mais Minecraft exige Java {required_major_version}."
+        ));
+    }
+
+    Ok(Some(executable))
 }
 
 fn progress_update(
@@ -135,7 +361,31 @@ async fn install_minecraft_profile(
             }
         };
 
-        launcher.install_with_progress(InstallRequest::vanilla(version_id), &mut reporter)
+        let install_result = launcher
+            .install_with_progress(InstallRequest::vanilla(version_id), &mut reporter)
+            .map_err(|error| format!("Échec de l’installation de Minecraft : {error}"))?;
+
+        let installed_version =
+            launcher
+                .load_version(&install_result.version_id)
+                .map_err(|error| {
+                    format!("Impossible de charger les métadonnées Minecraft : {error}")
+                })?;
+        let runtime_version_id = install_result.version_id.clone();
+        ensure_java_runtime(launcher.minecraft_dir(), &installed_version, || {
+            let update = progress_update(
+                &event_profile_id,
+                &runtime_version_id,
+                ProgressEvent::StageStarted {
+                    stage: InstallStage::InstallRuntime,
+                },
+            );
+            if let Err(error) = event_app.emit("minecraft-install-progress", update) {
+                eprintln!("Impossible d’envoyer la progression d’installation : {error}");
+            }
+        })?;
+
+        Ok::<_, String>(install_result)
     })
     .await
     .map_err(|error| format!("La tâche d’installation a échoué : {error}"))?
@@ -147,13 +397,122 @@ async fn install_minecraft_profile(
     })
 }
 
+#[tauri::command]
+async fn launch_minecraft_profile(
+    app: AppHandle,
+    auth_state: tauri::State<'_, microsoft_auth::MicrosoftAuthState>,
+    launch_state: tauri::State<'_, MinecraftLaunchState>,
+    profile_id: String,
+    version_id: String,
+) -> Result<(), String> {
+    validate_profile_id(&profile_id)?;
+    validate_version_id(&version_id)?;
+    let credentials = microsoft_auth::get_launch_credentials(&auth_state)?;
+    let minecraft_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Impossible d’accéder au dossier de l’application : {error}"))?
+        .join("minecraft");
+    let event_app = app.clone();
+
+    if launch_state
+        .is_running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("Minecraft est déjà en cours d’exécution.".to_string());
+    }
+
+    let active_launch = launch_state.is_running.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _reset_launch_state = ResetMinecraftLaunchState(active_launch);
+        let launcher = Launcher::new(&minecraft_dir);
+        let version = launcher
+            .load_version(&version_id)
+            .map_err(|error| format!("Impossible de charger Minecraft {version_id} : {error}"))?;
+        let java_executable = match ensure_java_runtime(&minecraft_dir, &version, || {
+            let update = progress_update(
+                &profile_id,
+                &version_id,
+                ProgressEvent::StageStarted {
+                    stage: InstallStage::InstallRuntime,
+                },
+            );
+            if let Err(error) = event_app.emit("minecraft-install-progress", update) {
+                eprintln!("Impossible d’envoyer la progression d’installation : {error}");
+            }
+        })? {
+            Some(executable) => prefer_windowless_java(executable),
+            None => find_java_executable(None)?,
+        };
+        let game_directory = minecraft_dir.join("profiles").join(&profile_id);
+        fs::create_dir_all(&game_directory).map_err(|error| {
+            format!("Impossible de préparer le dossier du profil Minecraft : {error}")
+        })?;
+        let launch_command = launcher
+            .build_launch_command_from_version(
+                &version,
+                LaunchOptions {
+                    account: Account::Microsoft {
+                        username: credentials.username,
+                        uuid: credentials.uuid,
+                        access_token: credentials.access_token,
+                    },
+                    java_executable: Some(java_executable.clone()),
+                    game_directory: Some(game_directory),
+                    launcher_name: "NekhiaLauncher".to_string(),
+                    launcher_version: env!("CARGO_PKG_VERSION").to_string(),
+                    ..LaunchOptions::default()
+                },
+            )
+            .map_err(|error| format!("Impossible de préparer le lancement : {error}"))?;
+        let mut process = Command::new(&launch_command.executable);
+        process
+            .args(&launch_command.args)
+            .current_dir(&launch_command.working_dir)
+            .envs(launch_command.env.iter().map(|(key, value)| (key, value)));
+        let mut child = process.spawn().map_err(|error| {
+            format!(
+                "Impossible de démarrer Java depuis {} : {error}",
+                java_executable.display()
+            )
+        })?;
+        if let Err(error) = event_app.emit(
+            "minecraft-process-started",
+            MinecraftProcessStarted {
+                profile_id,
+                version_id,
+            },
+        ) {
+            eprintln!("Impossible de notifier le démarrage de Minecraft : {error}");
+        }
+        let status = child.wait().map_err(|error| {
+            format!("Impossible d’attendre la fermeture de Minecraft : {error}")
+        })?;
+
+        if status.success() {
+            Ok(())
+        } else if let Some(code) = status.code() {
+            Err(format!("Minecraft s’est fermé avec le code {code}."))
+        } else {
+            Err("Le processus Minecraft a été interrompu.".to_string())
+        }
+    })
+    .await;
+    launch_state.is_running.store(false, Ordering::Release);
+
+    result.map_err(|error| format!("La tâche de lancement a échoué : {error}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(microsoft_auth::MicrosoftAuthState::default())
+        .manage(MinecraftLaunchState::default())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             install_minecraft_profile,
+            launch_minecraft_profile,
             microsoft_auth::begin_microsoft_login,
             microsoft_auth::complete_microsoft_login,
             microsoft_auth::cancel_microsoft_login,
@@ -166,7 +525,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_profile_id, validate_version_id};
+    use super::{
+        parse_java_major_version, supports_mojang_java_runtime, validate_java_component,
+        validate_profile_id, validate_version_id,
+    };
 
     #[test]
     fn profile_id_must_be_a_uuid() {
@@ -178,5 +540,31 @@ mod tests {
     fn version_id_cannot_be_a_path() {
         assert!(validate_version_id("1.21.11").is_ok());
         assert!(validate_version_id("../outside").is_err());
+    }
+
+    #[test]
+    fn parses_legacy_and_modern_java_versions() {
+        assert_eq!(
+            parse_java_major_version("openjdk version \"21.0.5\" 2024-10-15"),
+            Some(21)
+        );
+        assert_eq!(
+            parse_java_major_version("java version \"1.8.0_452\""),
+            Some(8)
+        );
+        assert_eq!(parse_java_major_version("version unavailable"), None);
+    }
+
+    #[test]
+    fn java_runtime_component_cannot_escape_its_directory() {
+        assert!(validate_java_component("java-runtime-gamma").is_ok());
+        assert!(validate_java_component("../outside").is_err());
+    }
+
+    #[test]
+    fn mojang_runtime_platforms_are_limited_to_supported_architectures() {
+        assert!(supports_mojang_java_runtime("windows", "x86_64"));
+        assert!(supports_mojang_java_runtime("linux", "x86_64"));
+        assert!(!supports_mojang_java_runtime("linux", "aarch64"));
     }
 }

@@ -868,6 +868,10 @@ h3 {
   margin-bottom: 8px;
 }
 
+.profile-card-content .profile-launch-button {
+  margin-bottom: 8px;
+}
+
 .profile-card-content .button + .button {
   margin-top: 0;
 }

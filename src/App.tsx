@@ -33,6 +33,11 @@ type MinecraftAccount = {
   name: string;
 };
 
+type MinecraftProcessStarted = {
+  profileId: string;
+  versionId: string;
+};
+
 type MicrosoftLoginStart = {
   authorizationUrl: string;
 };
@@ -167,6 +172,11 @@ function App() {
   const [activeInstallProgress, setActiveInstallProgress] =
     useState<InstallProgressUpdate | null>(null);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [activeLaunchProfileId, setActiveLaunchProfileId] = useState<
+    string | null
+  >(null);
+  const [isMinecraftRunning, setIsMinecraftRunning] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
   const [minecraftAccount, setMinecraftAccount] =
     useState<MinecraftAccount | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
@@ -406,6 +416,57 @@ function App() {
     }
   }
 
+  async function launchProfile(profile: Profile) {
+    const versionId = profile.versionId || latestRelease;
+    if (!isDesktopApp || !minecraftAccount || activeLaunchProfileId !== null) {
+      return;
+    }
+    if (!versionId || profile.installedVersionId !== versionId) {
+      setLaunchError("Installe d’abord la version choisie pour ce profil.");
+      return;
+    }
+
+    setLaunchError(null);
+    setActiveInstallProgress(null);
+    setIsMinecraftRunning(false);
+    setActiveLaunchProfileId(profile.id);
+    let unlistenProgress: (() => void) | undefined;
+    let unlistenProcessStarted: (() => void) | undefined;
+    try {
+      unlistenProgress = await listen<InstallProgressUpdate>(
+        "minecraft-install-progress",
+        ({ payload }) => {
+          if (payload.profileId === profile.id && payload.versionId === versionId) {
+            setActiveInstallProgress(payload);
+          }
+        },
+      );
+      unlistenProcessStarted = await listen<MinecraftProcessStarted>(
+        "minecraft-process-started",
+        ({ payload }) => {
+          if (payload.profileId === profile.id && payload.versionId === versionId) {
+            setIsMinecraftRunning(true);
+            setActiveInstallProgress(null);
+          }
+        },
+      );
+      await invoke("launch_minecraft_profile", {
+        profileId: profile.id,
+        versionId,
+      });
+    } catch (error) {
+      setLaunchError(
+        `Le lancement a échoué : ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      unlistenProgress?.();
+      unlistenProcessStarted?.();
+      setActiveLaunchProfileId(null);
+      setIsMinecraftRunning(false);
+      setActiveInstallProgress(null);
+    }
+  }
+
   function selectProfile(profile: Profile) {
     setSelectedProfileId(profile.id);
     try {
@@ -524,6 +585,12 @@ function App() {
             <div className="notice" role="alert">
               <span aria-hidden="true">!</span>
               {installError}
+            </div>
+          )}
+          {launchError && (
+            <div className="notice" role="alert">
+              <span aria-hidden="true">!</span>
+              {launchError}
             </div>
           )}
           {authError && (
@@ -715,11 +782,13 @@ function App() {
                   {profiles.map((profile) => {
                     const versionId = profile.versionId || latestRelease || "";
                     const isInstalling = activeInstallProfileId === profile.id;
+                    const isLaunching = activeLaunchProfileId === profile.id;
                     const isInstalled =
                       Boolean(versionId) &&
                       profile.installedVersionId === versionId;
                     const progress =
-                      isInstalling && activeInstallProgress?.profileId === profile.id
+                      (isInstalling || isLaunching) &&
+                      activeInstallProgress?.profileId === profile.id
                         ? activeInstallProgress
                         : null;
                     const progressPercent =
@@ -771,7 +840,8 @@ function App() {
                           disabled={
                             isLoadingVersions ||
                             minecraftVersions.length === 0 ||
-                            activeInstallProfileId !== null
+                            activeInstallProfileId !== null ||
+                            activeLaunchProfileId !== null
                           }
                           id={`profile-version-${profile.id}`}
                           onChange={(event) =>
@@ -830,7 +900,8 @@ function App() {
                             !isDesktopApp ||
                             !versionId ||
                             isLoadingVersions ||
-                            activeInstallProfileId !== null
+                            activeInstallProfileId !== null ||
+                            activeLaunchProfileId !== null
                           }
                           onClick={() => void installProfile(profile)}
                           type="button"
@@ -842,6 +913,33 @@ function App() {
                             : isInstalled
                               ? `Réparer Minecraft ${versionId}`
                               : `Installer Minecraft ${versionId || "…"}`}
+                        </button>
+                        <button
+                          className="button button-primary profile-launch-button"
+                          disabled={
+                              !isDesktopApp ||
+                              !minecraftAccount ||
+                              !isInstalled ||
+                              isLoadingVersions ||
+                              activeInstallProfileId !== null ||
+                              activeLaunchProfileId !== null
+                          }
+                          onClick={() => void launchProfile(profile)}
+                          type="button"
+                        >
+                          {!isDesktopApp
+                              ? "Disponible dans l’application bureau"
+                              : !minecraftAccount
+                                ? "Connexion Microsoft requise"
+                                : isLaunching
+                                  ? isMinecraftRunning
+                                    ? "Minecraft est en cours…"
+                                    : progress
+                                      ? getInstallProgressLabel(progress)
+                                      : "Démarrage de Minecraft…"
+                                  : isInstalled
+                                    ? `Jouer à Minecraft ${versionId}`
+                                    : `Installe Minecraft ${versionId || "…"}`}
                         </button>
                         <button
                           className={

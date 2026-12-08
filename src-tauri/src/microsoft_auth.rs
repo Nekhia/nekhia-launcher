@@ -35,9 +35,15 @@ struct PendingLogin {
 
 struct AuthSession {
     account: MinecraftAccount,
-    _minecraft_access_token: String,
+    minecraft_access_token: String,
     _microsoft_refresh_token: Option<String>,
-    _expires_at: Instant,
+    expires_at: Instant,
+}
+
+pub(crate) struct MinecraftLaunchCredentials {
+    pub username: String,
+    pub uuid: String,
+    pub access_token: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -155,6 +161,30 @@ pub fn get_minecraft_account(
         .map(|session| session.account.clone()))
 }
 
+pub(crate) fn get_launch_credentials(
+    state: &MicrosoftAuthState,
+) -> Result<MinecraftLaunchCredentials, String> {
+    let session = state
+        .session
+        .lock()
+        .map_err(|_| "La session Minecraft est indisponible.".to_string())?;
+    let session = session
+        .as_ref()
+        .ok_or_else(|| "Connecte-toi avec Microsoft avant de lancer Minecraft.".to_string())?;
+
+    if Instant::now() >= session.expires_at {
+        return Err(
+            "Ta session Minecraft a expiré. Reconnecte-toi puis relance le jeu.".to_string(),
+        );
+    }
+
+    Ok(MinecraftLaunchCredentials {
+        username: session.account.name.clone(),
+        uuid: session.account.id.clone(),
+        access_token: session.minecraft_access_token.clone(),
+    })
+}
+
 #[tauri::command]
 pub fn logout_minecraft(state: State<'_, MicrosoftAuthState>) -> Result<(), String> {
     *state
@@ -180,9 +210,9 @@ fn authenticate(pending: PendingLogin) -> Result<AuthSession, String> {
 
     Ok(AuthSession {
         account,
-        _minecraft_access_token: minecraft_tokens.access_token,
+        minecraft_access_token: minecraft_tokens.access_token,
         _microsoft_refresh_token: microsoft_tokens.refresh_token,
-        _expires_at: Instant::now() + Duration::from_secs(minecraft_tokens.expires_in),
+        expires_at: Instant::now() + Duration::from_secs(minecraft_tokens.expires_in),
     })
 }
 
@@ -529,9 +559,16 @@ fn decode_json_response<T: DeserializeOwned>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Sha256, URL_SAFE_NO_PAD};
+    use super::{
+        AuthSession, MicrosoftAuthState, MinecraftAccount, Sha256, URL_SAFE_NO_PAD,
+        get_launch_credentials,
+    };
     use base64::Engine;
     use sha2::Digest;
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
 
     #[test]
     fn pkce_challenge_matches_rfc_7636_example() {
@@ -539,5 +576,30 @@ mod tests {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
 
         assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+    }
+
+    #[test]
+    fn launch_requires_an_active_minecraft_session() {
+        let state = MicrosoftAuthState::default();
+
+        assert!(get_launch_credentials(&state).is_err());
+    }
+
+    #[test]
+    fn launch_rejects_an_expired_minecraft_session() {
+        let state = MicrosoftAuthState {
+            pending_login: Mutex::new(None),
+            session: Mutex::new(Some(AuthSession {
+                account: MinecraftAccount {
+                    id: "player-id".to_string(),
+                    name: "Player".to_string(),
+                },
+                minecraft_access_token: "token".to_string(),
+                _microsoft_refresh_token: None,
+                expires_at: Instant::now() - Duration::from_secs(1),
+            })),
+        };
+
+        assert!(get_launch_credentials(&state).is_err());
     }
 }

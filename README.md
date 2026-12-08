@@ -33,9 +33,12 @@ npm run build
 - Création et sélection de profils, enregistrées localement
 - Choix d’une version stable depuis le catalogue officiel de Minecraft
 - Installation des fichiers vanilla depuis les métadonnées officielles
+- Installation automatique du runtime Java requis depuis les fichiers Mojang,
+  avec vérification des tailles et empreintes SHA-1
 - Connexion Microsoft sécurisée avec PKCE et vérification du profil Minecraft Java
+- Lancement d’un profil vanilla avec un dossier de jeu isolé par profil
 - Écrans de départ pour les mods et les serveurs
-- Lancement du jeu, Java automatique, mods et serveurs à venir
+- Mods et serveurs à venir
 
 L’installation vanilla récupère le client, les bibliothèques, les ressources et
 les fichiers natifs dans le dossier de données de l’application. La connexion
@@ -48,5 +51,11 @@ Minecraft demande l’approbation des nouvelles applications qui accèdent à se
 API Java. Le test complet de la connexion Minecraft peut donc nécessiter
 l’autorisation de l’application Nekhia Launcher via le
 [processus officiel de revue des API Java](https://help.minecraft.net/hc/en-us/articles/16254801392141-Java-Edition-Game-Service-API-Review-or-Application-Process).
-Java n’est pas encore installé automatiquement et le jeu ne peut pas encore
-être lancé depuis l’application.
+Le lancement du jeu nécessite une session Microsoft active et une version
+compatible de Java. Le runtime géré par Mojang est téléchargé dans le dossier
+de données du launcher, sans installation système, à partir des fichiers bruts
+déclarés dans les métadonnées Mojang. Les fichiers sont vérifiés par taille et
+empreinte SHA-1. Pour les versions sans métadonnées de runtime, Java doit être
+accessible via `JAVA_HOME` ou `PATH`.
+Le lancement avec un compte réel ne pourra être testé qu’après l’approbation
+des API Java par Minecraft.

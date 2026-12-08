@@ -3,13 +3,18 @@ use mc_launcher_core::{
     core::version::VersionJson,
     install::{
         assets::{AssetIndexJson, asset_index_path},
+        client::install_version_files,
+        loader::{InstallerInvocation, run_loader_installer},
+        request::InstallResult,
         vanilla::plan_vanilla_downloads,
     },
+    loader::{LoaderKind, forge, neoforge},
+    net::download::{DownloadPlan, DownloadTask, execute_plan},
     prelude::{
         InstallRequest, JavaInstallPolicy, LaunchOptions, Launcher, LoaderSpec, LoaderVersion,
         ProgressEvent,
     },
-    progress::InstallStage,
+    progress::{InstallStage, ProgressReporter},
 };
 use serde::Serialize;
 use std::{
@@ -161,8 +166,95 @@ fn parse_loader(loader: Option<&str>) -> Result<Option<LoaderSpec>, String> {
         Some("quilt") => Ok(Some(LoaderSpec::Quilt {
             version: LoaderVersion::LatestStable,
         })),
+        Some("forge") => Ok(Some(LoaderSpec::Forge {
+            version: LoaderVersion::LatestStable,
+        })),
+        Some("neoforge") => Ok(Some(LoaderSpec::NeoForge {
+            version: LoaderVersion::LatestStable,
+        })),
         Some(_) => Err("Loader non pris en charge.".to_string()),
     }
+}
+
+// L’installeur Forge/NeoForge refuse de s’exécuter sans ce fichier du launcher officiel.
+fn ensure_launcher_profiles(minecraft_dir: &Path) -> Result<(), String> {
+    let path = minecraft_dir.join("launcher_profiles.json");
+    if path.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(minecraft_dir)
+        .and_then(|_| fs::write(&path, r#"{"profiles":{},"version":3}"#))
+        .map_err(|error| format!("Impossible de préparer {} : {error}", path.display()))
+}
+
+fn install_java_loader(
+    launcher: &Launcher,
+    minecraft_version: &str,
+    loader: LoaderKind,
+    java: PathBuf,
+    reporter: &mut dyn ProgressReporter,
+) -> Result<InstallResult, String> {
+    let (name, loader_version, url, version_id) = match loader {
+        LoaderKind::Forge => {
+            let versions = forge::list_forge_versions().map_err(|error| error.to_string())?;
+            let version = forge::latest_for_minecraft(&versions, minecraft_version)
+                .map_err(|error| error.to_string())?;
+            let id =
+                forge::forge_installed_version_id(version).map_err(|error| error.to_string())?;
+            (
+                "forge",
+                version.to_string(),
+                forge::installer_url(version),
+                id,
+            )
+        }
+        LoaderKind::NeoForge => {
+            let versions = neoforge::list_neoforge_versions().map_err(|error| error.to_string())?;
+            let version = neoforge::latest_for_minecraft(&versions, minecraft_version)
+                .map_err(|error| error.to_string())?;
+            let id = neoforge::neoforge_installed_version_id(minecraft_version, version);
+            (
+                "neoforge",
+                version.to_string(),
+                neoforge::installer_url(version),
+                id,
+            )
+        }
+        _ => return Err("Loader Java non pris en charge.".to_string()),
+    };
+    validate_version_id(&loader_version)?;
+    validate_version_id(&version_id)?;
+    let installer_path = launcher
+        .minecraft_dir()
+        .join("versions")
+        .join(".installers")
+        .join(format!("{name}-{loader_version}-installer.jar"));
+    let plan = DownloadPlan {
+        tasks: vec![DownloadTask {
+            url,
+            destination: installer_path.clone(),
+            checksum: None,
+            label: format!("{name} installer {loader_version}"),
+        }],
+    };
+    reporter.report(ProgressEvent::StageStarted {
+        stage: InstallStage::LoaderInstall,
+    });
+    execute_plan(&plan, reporter)
+        .map_err(|error| format!("Téléchargement de l’installeur : {error}"))?;
+    run_loader_installer(&InstallerInvocation {
+        loader,
+        java_executable: java,
+        installer_path,
+        minecraft_dir: launcher.minecraft_dir().to_path_buf(),
+    })
+    .map_err(|error| format!("Échec de l’installeur {name} : {error}"))?;
+    let version = launcher
+        .load_version(&version_id)
+        .map_err(|error| format!("Impossible de charger les métadonnées du loader : {error}"))?;
+    install_version_files(&version, launcher.minecraft_dir(), reporter)
+        .map_err(|error| format!("Échec du téléchargement des fichiers du loader : {error}"))?;
+    Ok(InstallResult { version_id })
 }
 
 fn validate_profile_id(profile_id: &str) -> Result<(), String> {
@@ -492,16 +584,45 @@ async fn install_minecraft_profile(
             }
         };
 
-        let install_result = launcher
-            .install_with_progress(
-                InstallRequest {
-                    minecraft_version: version_id,
-                    loader: loader_spec,
-                    java: JavaInstallPolicy::Auto,
-                },
-                &mut reporter,
-            )
-            .map_err(|error| format!("Échec de l’installation de Minecraft : {error}"))?;
+        let java_loader = match &loader_spec {
+            Some(LoaderSpec::Forge { .. }) => Some(LoaderKind::Forge),
+            Some(LoaderSpec::NeoForge { .. }) => Some(LoaderKind::NeoForge),
+            _ => None,
+        };
+        let install_result = if let Some(loader) = java_loader {
+            launcher
+                .install_with_progress(
+                    InstallRequest {
+                        minecraft_version: version_id.clone(),
+                        loader: None,
+                        java: JavaInstallPolicy::Auto,
+                    },
+                    &mut reporter,
+                )
+                .map_err(|error| format!("Échec de l’installation de Minecraft : {error}"))?;
+            let vanilla = launcher.load_version(&version_id).map_err(|error| {
+                format!("Impossible de charger les métadonnées Minecraft : {error}")
+            })?;
+            let java = ensure_java_runtime(launcher.minecraft_dir(), &vanilla, || {
+                reporter(ProgressEvent::StageStarted {
+                    stage: InstallStage::InstallRuntime,
+                });
+            })?
+            .ok_or_else(|| "Runtime Java introuvable pour l’installeur.".to_string())?;
+            ensure_launcher_profiles(launcher.minecraft_dir())?;
+            install_java_loader(&launcher, &version_id, loader, java, &mut reporter)?
+        } else {
+            launcher
+                .install_with_progress(
+                    InstallRequest {
+                        minecraft_version: version_id,
+                        loader: loader_spec,
+                        java: JavaInstallPolicy::Auto,
+                    },
+                    &mut reporter,
+                )
+                .map_err(|error| format!("Échec de l’installation de Minecraft : {error}"))?
+        };
 
         let installed_version =
             launcher
@@ -725,6 +846,14 @@ mod tests {
     fn loader_names_are_whitelisted() {
         assert!(matches!(parse_loader(None), Ok(None)));
         assert!(matches!(parse_loader(Some("fabric")), Ok(Some(_))));
+        assert!(matches!(
+            parse_loader(Some("forge")),
+            Ok(Some(super::LoaderSpec::Forge { .. }))
+        ));
+        assert!(matches!(
+            parse_loader(Some("neoforge")),
+            Ok(Some(super::LoaderSpec::NeoForge { .. }))
+        ));
         assert!(parse_loader(Some("../evil")).is_err());
     }
 

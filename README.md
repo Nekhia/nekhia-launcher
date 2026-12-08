@@ -39,10 +39,11 @@ npm run build
 - Lancement d’un profil vanilla avec un dossier de jeu isolé par profil
 - Barre de progression de l’installation avec pourcentage
 - Mode test hors ligne (pseudo local) en attendant l’approbation Microsoft de l’API Minecraft
-- Loaders Fabric et Quilt par profil
+- Loaders Fabric, Quilt, Forge et NeoForge par profil (les installeurs Forge et
+  NeoForge utilisent le runtime Java de Mojang)
 - Mods Modrinth : recherche, installation avec dépendances (taille et SHA-1
   vérifiées), liste et suppression ; bouton d’ouverture du dossier du profil
-- Forge, NeoForge, modpacks et serveurs à venir
+- Packs prédéfinis (type PvP) et serveurs à venir
 
 L’installation vanilla récupère le client, les bibliothèques, les ressources et
 les fichiers natifs dans le dossier de données de l’application. La connexion

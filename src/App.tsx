@@ -6,12 +6,14 @@ import "./App.css";
 
 type View = "home" | "profiles" | "mods" | "servers";
 
-type Loader = "vanilla" | "fabric" | "quilt";
+type Loader = "vanilla" | "fabric" | "quilt" | "forge" | "neoforge";
 
 const LOADERS: { id: Loader; label: string }[] = [
   { id: "vanilla", label: "Vanilla" },
   { id: "fabric", label: "Fabric" },
   { id: "quilt", label: "Quilt" },
+  { id: "forge", label: "Forge" },
+  { id: "neoforge", label: "NeoForge" },
 ];
 
 type Profile = {
@@ -1236,14 +1238,14 @@ function App() {
               ) : !canManageMods ? (
                 <p className="mods-hint">
                   {isDesktopApp
-                    ? "Choisis le loader Fabric ou Quilt sur ce profil (onglet Profils) pour installer des mods."
+                    ? "Choisis un loader (Fabric, Quilt, Forge ou NeoForge) sur ce profil (onglet Profils) pour installer des mods."
                     : "La gestion des mods est disponible dans l’application bureau."}
                 </p>
               ) : (
                 <>
                   <p className="mods-hint">
                     Minecraft {modsVersionId} ·{" "}
-                    {modsLoader === "fabric" ? "Fabric" : "Quilt"} — source :
+                    {LOADERS.find((item) => item.id === modsLoader)?.label} — source :
                     Modrinth. Le profil doit être réinstallé avec ce loader
                     avant de lancer le jeu.
                   </p>

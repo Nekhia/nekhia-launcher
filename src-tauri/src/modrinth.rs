@@ -89,7 +89,9 @@ fn loader_categories(loader: &str) -> Result<Vec<&'static str>, String> {
     match loader {
         "fabric" => Ok(vec!["fabric"]),
         "quilt" => Ok(vec!["quilt", "fabric"]),
-        _ => Err("Choisis le loader Fabric ou Quilt sur ce profil pour installer des mods.".into()),
+        "forge" => Ok(vec!["forge"]),
+        "neoforge" => Ok(vec!["neoforge"]),
+        _ => Err("Choisis un loader (Fabric, Quilt, Forge ou NeoForge) sur ce profil pour installer des mods.".into()),
     }
 }
 
@@ -401,6 +403,8 @@ mod tests {
     #[test]
     fn mods_require_a_supported_loader() {
         assert!(loader_categories("fabric").is_ok());
+        assert_eq!(loader_categories("forge").unwrap(), vec!["forge"]);
+        assert_eq!(loader_categories("neoforge").unwrap(), vec!["neoforge"]);
         assert!(loader_categories("vanilla").is_err());
     }
 }

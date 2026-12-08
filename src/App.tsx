@@ -6,13 +6,32 @@ import "./App.css";
 
 type View = "home" | "profiles" | "mods" | "servers";
 
+type Loader = "vanilla" | "fabric" | "quilt";
+
+const LOADERS: { id: Loader; label: string }[] = [
+  { id: "vanilla", label: "Vanilla" },
+  { id: "fabric", label: "Fabric" },
+  { id: "quilt", label: "Quilt" },
+];
+
 type Profile = {
   id: string;
   name: string;
   createdAt: string;
   versionId?: string;
+  loader?: Loader;
   installedVersionId?: string;
+  installedLoader?: Loader;
+  launchVersionId?: string;
 };
+
+function isProfileInstalled(profile: Profile, versionId: string): boolean {
+  return (
+    Boolean(versionId) &&
+    profile.installedVersionId === versionId &&
+    (profile.installedLoader ?? "vanilla") === (profile.loader ?? "vanilla")
+  );
+}
 
 type InstallProgressUpdate = {
   profileId: string;
@@ -28,6 +47,7 @@ type InstallProgressUpdate = {
 type InstallProfileResult = {
   profileId: string;
   versionId: string;
+  launchVersionId: string;
 };
 
 type MinecraftAccount = {
@@ -85,7 +105,13 @@ function isProfileArray(value: unknown): value is Profile[] {
         Number.isFinite(Date.parse(item.createdAt)) &&
         (!("versionId" in item) || typeof item.versionId === "string") &&
         (!("installedVersionId" in item) ||
-          typeof item.installedVersionId === "string"),
+          typeof item.installedVersionId === "string") &&
+        (!("loader" in item) ||
+          LOADERS.some((loader) => loader.id === item.loader)) &&
+        (!("installedLoader" in item) ||
+          LOADERS.some((loader) => loader.id === item.installedLoader)) &&
+        (!("launchVersionId" in item) ||
+          typeof item.launchVersionId === "string"),
     )
   );
 }
@@ -354,6 +380,22 @@ function App() {
     }
   }
 
+  function updateProfileLoader(profileId: string, loader: Loader) {
+    const nextProfiles = profiles.map((profile) =>
+      profile.id === profileId ? { ...profile, loader } : profile,
+    );
+    setProfiles(nextProfiles);
+
+    try {
+      window.localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
+      setStorageError(null);
+    } catch {
+      setStorageError(
+        "Le loader a été choisi pour cette session, mais n’a pas pu être enregistré sur cet appareil.",
+      );
+    }
+  }
+
   async function installProfile(profile: Profile) {
     const versionId = profile.versionId || latestRelease;
     if (!versionId) {
@@ -388,9 +430,10 @@ function App() {
         },
       );
 
+      const loader = profile.loader ?? "vanilla";
       const result = await invoke<InstallProfileResult>(
         "install_minecraft_profile",
-        { profileId: profile.id, versionId },
+        { profileId: profile.id, versionId, loader },
       );
       if (result.profileId !== profile.id || result.versionId !== versionId) {
         throw new Error(
@@ -400,7 +443,12 @@ function App() {
 
       const nextProfiles = profiles.map((currentProfile) =>
         currentProfile.id === profile.id
-          ? { ...currentProfile, installedVersionId: versionId }
+          ? {
+              ...currentProfile,
+              installedVersionId: versionId,
+              installedLoader: loader,
+              launchVersionId: result.launchVersionId,
+            }
           : currentProfile,
       );
       setProfiles(nextProfiles);
@@ -448,10 +496,11 @@ function App() {
     if (!isDesktopApp || !canLaunch || activeLaunchProfileId !== null) {
       return;
     }
-    if (!versionId || profile.installedVersionId !== versionId) {
+    if (!versionId || !isProfileInstalled(profile, versionId)) {
       setLaunchError("Installe d’abord la version choisie pour ce profil.");
       return;
     }
+    const launchId = profile.launchVersionId ?? versionId;
 
     setLaunchError(null);
     setActiveInstallProgress(null);
@@ -463,7 +512,7 @@ function App() {
       unlistenProgress = await listen<InstallProgressUpdate>(
         "minecraft-install-progress",
         ({ payload }) => {
-          if (payload.profileId === profile.id && payload.versionId === versionId) {
+          if (payload.profileId === profile.id && payload.versionId === launchId) {
             trackInstallProgress(payload);
           }
         },
@@ -471,7 +520,7 @@ function App() {
       unlistenProcessStarted = await listen<MinecraftProcessStarted>(
         "minecraft-process-started",
         ({ payload }) => {
-          if (payload.profileId === profile.id && payload.versionId === versionId) {
+          if (payload.profileId === profile.id && payload.versionId === launchId) {
             setIsMinecraftRunning(true);
             setActiveInstallProgress(null);
           }
@@ -479,7 +528,7 @@ function App() {
       );
       await invoke("launch_minecraft_profile", {
         profileId: profile.id,
-        versionId,
+        versionId: launchId,
         offlineUsername: minecraftAccount ? null : offlineUsername,
       });
     } catch (error) {
@@ -848,9 +897,7 @@ function App() {
                     const versionId = profile.versionId || latestRelease || "";
                     const isInstalling = activeInstallProfileId === profile.id;
                     const isLaunching = activeLaunchProfileId === profile.id;
-                    const isInstalled =
-                      Boolean(versionId) &&
-                      profile.installedVersionId === versionId;
+                    const isInstalled = isProfileInstalled(profile, versionId);
                     const progress =
                       (isInstalling || isLaunching) &&
                       activeInstallProgress?.profileId === profile.id
@@ -869,7 +916,7 @@ function App() {
                         </div>
                         <span className="profile-version">
                           {versionId
-                            ? `MINECRAFT ${versionId}`
+                            ? `${(profile.loader ?? "vanilla") === "vanilla" ? "" : `${(profile.loader ?? "").toUpperCase()} · `}MINECRAFT ${versionId}`
                             : "VERSION À CHOISIR"}
                         </span>
                       </div>
@@ -922,6 +969,33 @@ function App() {
                               {version.id === latestRelease
                                 ? " — dernière version"
                                 : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <label
+                          className="profile-version-label"
+                          htmlFor={`profile-loader-${profile.id}`}
+                        >
+                          Loader de mods
+                        </label>
+                        <select
+                          className="profile-version-select"
+                          disabled={
+                            activeInstallProfileId !== null ||
+                            activeLaunchProfileId !== null
+                          }
+                          id={`profile-loader-${profile.id}`}
+                          onChange={(event) =>
+                            updateProfileLoader(
+                              profile.id,
+                              event.currentTarget.value as Loader,
+                            )
+                          }
+                          value={profile.loader ?? "vanilla"}
+                        >
+                          {LOADERS.map((loader) => (
+                            <option key={loader.id} value={loader.id}>
+                              {loader.label}
                             </option>
                           ))}
                         </select>

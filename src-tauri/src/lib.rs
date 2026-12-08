@@ -5,7 +5,10 @@ use mc_launcher_core::{
         assets::{AssetIndexJson, asset_index_path},
         vanilla::plan_vanilla_downloads,
     },
-    prelude::{InstallRequest, LaunchOptions, Launcher, ProgressEvent},
+    prelude::{
+        InstallRequest, JavaInstallPolicy, LaunchOptions, Launcher, LoaderSpec, LoaderVersion,
+        ProgressEvent,
+    },
     progress::InstallStage,
 };
 use serde::Serialize;
@@ -137,6 +140,7 @@ impl InstallTracker {
 struct InstallProfileResult {
     profile_id: String,
     version_id: String,
+    launch_version_id: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -144,6 +148,19 @@ struct InstallProfileResult {
 struct MinecraftProcessStarted {
     profile_id: String,
     version_id: String,
+}
+
+fn parse_loader(loader: Option<&str>) -> Result<Option<LoaderSpec>, String> {
+    match loader {
+        None | Some("vanilla") => Ok(None),
+        Some("fabric") => Ok(Some(LoaderSpec::Fabric {
+            version: LoaderVersion::LatestStable,
+        })),
+        Some("quilt") => Ok(Some(LoaderSpec::Quilt {
+            version: LoaderVersion::LatestStable,
+        })),
+        Some(_) => Err("Loader non pris en charge.".to_string()),
+    }
 }
 
 fn validate_profile_id(profile_id: &str) -> Result<(), String> {
@@ -443,10 +460,12 @@ async fn install_minecraft_profile(
     app: AppHandle,
     profile_id: String,
     version_id: String,
+    loader: Option<String>,
 ) -> Result<InstallProfileResult, String> {
     validate_profile_id(&profile_id)?;
     validate_version_id(&version_id)?;
-
+    let loader_spec = parse_loader(loader.as_deref())?;
+    let minecraft_version = version_id.clone();
     let minecraft_dir = app
         .path()
         .app_data_dir()
@@ -472,7 +491,14 @@ async fn install_minecraft_profile(
         };
 
         let install_result = launcher
-            .install_with_progress(InstallRequest::vanilla(version_id), &mut reporter)
+            .install_with_progress(
+                InstallRequest {
+                    minecraft_version: version_id,
+                    loader: loader_spec,
+                    java: JavaInstallPolicy::Auto,
+                },
+                &mut reporter,
+            )
             .map_err(|error| format!("Échec de l’installation de Minecraft : {error}"))?;
 
         let installed_version =
@@ -503,7 +529,8 @@ async fn install_minecraft_profile(
 
     Ok(InstallProfileResult {
         profile_id,
-        version_id: result.version_id,
+        version_id: minecraft_version,
+        launch_version_id: result.version_id,
     })
 }
 
@@ -646,8 +673,9 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_java_major_version, supports_mojang_java_runtime, validate_java_component,
-        validate_offline_username, validate_profile_id, validate_version_id,
+        parse_java_major_version, parse_loader, supports_mojang_java_runtime,
+        validate_java_component, validate_offline_username, validate_profile_id,
+        validate_version_id,
     };
 
     #[test]
@@ -667,6 +695,13 @@ mod tests {
         assert!(validate_offline_username("Steve_01").is_ok());
         assert!(validate_offline_username("ab").is_err());
         assert!(validate_offline_username("name with space").is_err());
+    }
+
+    #[test]
+    fn loader_names_are_whitelisted() {
+        assert!(matches!(parse_loader(None), Ok(None)));
+        assert!(matches!(parse_loader(Some("fabric")), Ok(Some(_))));
+        assert!(parse_loader(Some("../evil")).is_err());
     }
 
     #[test]

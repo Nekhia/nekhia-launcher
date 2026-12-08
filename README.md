@@ -43,7 +43,16 @@ npm run build
   NeoForge utilisent le runtime Java de Mojang)
 - Mods Modrinth : recherche, installation avec dépendances (taille et SHA-1
   vérifiées), liste et suppression ; bouton d’ouverture du dossier du profil
-- Packs prédéfinis (type PvP) et serveurs à venir
+- Pack PvP prédéfini : crée un profil Fabric séparé avec Toggle Sprint et Armor
+  HUD (et leurs dépendances Modrinth), installés avec le profil
+- Serveurs à venir
+
+Dans « Mods & packs », crée un profil PvP, choisis une version Minecraft
+compatible avec les deux mods, puis installe le profil. Toggle Sprint s'active
+avec une touche configurable en jeu. Si l'installation du pack échoue, elle
+peut être relancée ; avant de changer de version, supprime les mods partiellement
+installés dans le dossier du profil. Après installation, les mods ne sont pas
+automatiquement remplacés si la version ou le loader du profil change.
 
 L’installation vanilla récupère le client, les bibliothèques, les ressources et
 les fichiers natifs dans le dossier de données de l’application. La connexion

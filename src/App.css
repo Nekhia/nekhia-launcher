@@ -666,6 +666,23 @@ h3 {
   min-height: 330px;
 }
 
+.pack-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 14px 0 24px;
+  padding: 16px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.pack-card p {
+  color: var(--muted);
+}
+
 .mods-hint {
   color: var(--muted);
 }

@@ -25,11 +25,18 @@ type Profile = {
   installedVersionId?: string;
   installedLoader?: Loader;
   launchVersionId?: string;
+  pendingPack?: "pvp";
 };
+
+const PVP_MODS = [
+  { projectId: "N8Pmw3EX", name: "Toggle Sprint" },
+  { projectId: "AghHBZC5", name: "Armor HUD" },
+];
 
 function isProfileInstalled(profile: Profile, versionId: string): boolean {
   return (
     Boolean(versionId) &&
+    !profile.pendingPack &&
     profile.installedVersionId === versionId &&
     (profile.installedLoader ?? "vanilla") === (profile.loader ?? "vanilla")
   );
@@ -131,7 +138,8 @@ function isProfileArray(value: unknown): value is Profile[] {
         (!("installedLoader" in item) ||
           LOADERS.some((loader) => loader.id === item.installedLoader)) &&
         (!("launchVersionId" in item) ||
-          typeof item.launchVersionId === "string"),
+          typeof item.launchVersionId === "string") &&
+        (!("pendingPack" in item) || item.pendingPack === "pvp"),
     )
   );
 }
@@ -148,6 +156,8 @@ function getInstallProgressLabel(progress: InstallProgressUpdate): string {
       return "Préparation des fichiers du jeu…";
     case "InstallRuntime":
       return "Préparation de Java…";
+    case "InstallPack":
+      return `Installation du pack PvP : ${progress.taskLabel ?? "mods"}…`;
     case "TaskStarted":
       return `Téléchargement : ${progress.taskLabel ?? "fichier"}`;
     case "BytesReceived":
@@ -382,6 +392,31 @@ function App() {
     }
   }
 
+  function createPvpProfile() {
+    if (!isStorageLoaded || !isDesktopApp || activeInstallProfileId !== null) return;
+    const profile: Profile = {
+      id: crypto.randomUUID(),
+      name: "Pack PvP",
+      createdAt: new Date().toISOString(),
+      versionId: latestRelease ?? "",
+      loader: "fabric",
+      pendingPack: "pvp",
+    };
+    const nextProfiles = [...profiles, profile];
+    try {
+      window.localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
+      window.localStorage.setItem(SELECTED_PROFILE_KEY, profile.id);
+      setStorageError(null);
+    } catch {
+      setStorageError(
+        "Le profil a été créé, mais sa sauvegarde ou sa sélection n’a pas pu être enregistrée sur cet appareil.",
+      );
+    }
+    setProfiles(nextProfiles);
+    setSelectedProfileId(profile.id);
+    setActiveView("profiles");
+  }
+
   function updateProfileVersion(profileId: string, versionId: string) {
     const nextProfiles = profiles.map((profile) =>
       profile.id === profileId
@@ -458,6 +493,9 @@ function App() {
       );
 
       const loader = profile.loader ?? "vanilla";
+      if (profile.pendingPack && loader !== "fabric") {
+        throw new Error("Le pack PvP nécessite le loader Fabric.");
+      }
       const result = await invoke<InstallProfileResult>(
         "install_minecraft_profile",
         { profileId: profile.id, versionId, loader },
@@ -468,6 +506,25 @@ function App() {
         );
       }
 
+      if (profile.pendingPack === "pvp") {
+        for (const mod of PVP_MODS) {
+          setActiveInstallProgress({
+            profileId: profile.id,
+            versionId,
+            stage: "InstallPack",
+            taskLabel: mod.name,
+            received: null,
+            total: null,
+          });
+          await invoke<string[]>("install_modrinth_mod", {
+            profileId: profile.id,
+            projectId: mod.projectId,
+            minecraftVersion: versionId,
+            loader: "fabric",
+          });
+        }
+      }
+
       const nextProfiles = profiles.map((currentProfile) =>
         currentProfile.id === profile.id
           ? {
@@ -475,6 +532,7 @@ function App() {
               installedVersionId: versionId,
               installedLoader: loader,
               launchVersionId: result.launchVersionId,
+              ...(currentProfile.pendingPack ? { pendingPack: undefined } : {}),
             }
           : currentProfile,
       );
@@ -490,7 +548,7 @@ function App() {
     } catch (error) {
       setActiveInstallProgress(null);
       setInstallError(
-        `L’installation a échoué : ${error instanceof Error ? error.message : String(error)}`,
+        `L’installation a échoué : ${error instanceof Error ? error.message : String(error)}${profile.pendingPack ? " Certains mods ont peut-être déjà été téléchargés. Réessaie avec la même version ; avant d’en changer, supprime les mods partiellement installés dans le dossier du profil." : ""}`,
       );
     } finally {
       unlisten?.();
@@ -1100,7 +1158,8 @@ function App() {
                           className="profile-version-select"
                           disabled={
                             activeInstallProfileId !== null ||
-                            activeLaunchProfileId !== null
+                            activeLaunchProfileId !== null ||
+                            Boolean(profile.pendingPack)
                           }
                           id={`profile-loader-${profile.id}`}
                           onChange={(event) =>
@@ -1117,6 +1176,12 @@ function App() {
                             </option>
                           ))}
                         </select>
+                        {profile.pendingPack === "pvp" && (
+                          <p className="mods-hint">
+                            Pack PvP : choisis ta version, puis installe le profil.
+                            Les mods compatibles seront téléchargés avec Minecraft.
+                          </p>
+                        )}
                         {progress && (
                           <div
                             aria-live="polite"
@@ -1225,6 +1290,33 @@ function App() {
 
           {activeView === "mods" && (
             <section className="mods-section">
+              <p className="eyebrow">PACKS PRÉDÉFINIS</p>
+              <div className="pack-card">
+                <div>
+                  <h2>Pack PvP</h2>
+                  <p>
+                    Un profil Fabric séparé avec Toggle Sprint et Armor HUD.
+                    Le sprint s’active avec une touche configurable en jeu.
+                  </p>
+                  <p>
+                    Choisis une version compatible après création. Les mods
+                    requis seront installés automatiquement.
+                  </p>
+                </div>
+                <button
+                  className="button button-outline"
+                  disabled={
+                    !isDesktopApp ||
+                    !isStorageLoaded ||
+                    activeInstallProfileId !== null ||
+                    activeLaunchProfileId !== null
+                  }
+                  onClick={createPvpProfile}
+                  type="button"
+                >
+                  Créer un profil PvP
+                </button>
+              </div>
               <p className="eyebrow">MODS</p>
               <h2>
                 {selectedProfile

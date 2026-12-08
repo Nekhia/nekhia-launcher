@@ -666,6 +666,26 @@ h3 {
   min-height: 330px;
 }
 
+.profile-delete-button {
+  color: #ff9a9a;
+}
+
+.button-danger {
+  color: #fff;
+  background: #a93535;
+  border: 1px solid #d45a5a;
+}
+
+.button-danger:hover {
+  background: #c34646;
+}
+
+.delete-profile-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 20px;
+}
+
 .pack-card {
   display: flex;
   flex-wrap: wrap;
@@ -874,8 +894,32 @@ h3 {
   letter-spacing: 0.12em;
 }
 
+
+
+.profile-manage summary {
+  padding: 8px 0;
+  color: #bac5bb;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.profile-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.profile-card-content .profile-actions .button {
+  flex: 1 1 auto;
+  width: auto;
+  min-height: 30px;
+  padding: 0 8px;
+  font-size: 10px;
+}
+
 .profile-card-content {
-  padding: 15px;
+  padding: 13px;
 }
 
 .profile-card-heading {
@@ -903,7 +947,7 @@ h3 {
 }
 
 .profile-card-content p {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   color: #88958b;
   font-size: 11px;
 }

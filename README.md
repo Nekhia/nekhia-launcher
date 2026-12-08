@@ -31,6 +31,9 @@ npm run build
 
 - Squelette de l’application et navigation de base
 - Création et sélection de profils, enregistrées localement
+- Suppression d’un profil avec possibilité de conserver ou de supprimer
+  définitivement ses mondes, mods et réglages ; les fichiers Minecraft partagés
+  restent en place. Un dossier conservé n’apparaît plus dans la liste des profils.
 - Choix d’une version stable depuis le catalogue officiel de Minecraft
 - Installation des fichiers vanilla depuis les métadonnées officielles
 - Installation automatique du runtime Java requis depuis les fichiers Mojang,

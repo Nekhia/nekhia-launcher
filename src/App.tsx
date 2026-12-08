@@ -211,6 +211,9 @@ function App() {
   );
   const [isStorageLoaded, setIsStorageLoaded] = useState(false);
   const [isProfileDialogOpen, setIsProfileDialogOpen] = useState(false);
+  const [profileToDelete, setProfileToDelete] = useState<Profile | null>(null);
+  const [isDeletingProfile, setIsDeletingProfile] = useState(false);
+  const [deleteProfileError, setDeleteProfileError] = useState<string | null>(null);
   const [profileName, setProfileName] = useState("");
   const [storageError, setStorageError] = useState<string | null>(null);
   const [versionError, setVersionError] = useState<string | null>(null);
@@ -236,6 +239,8 @@ function App() {
   const [installedMods, setInstalledMods] = useState<InstalledMod[]>([]);
   const [isSearchingMods, setIsSearchingMods] = useState(false);
   const [installingModId, setInstallingModId] = useState<string | null>(null);
+  const [isRemovingMod, setIsRemovingMod] = useState(false);
+  const [modsLoads, setModsLoads] = useState(0);
   const [modsError, setModsError] = useState<string | null>(null);
   const [modsMessage, setModsMessage] = useState<string | null>(null);
   const [offlineDraft, setOfflineDraft] = useState("");
@@ -595,12 +600,15 @@ function App() {
     isDesktopApp && modsLoader !== "vanilla" && Boolean(modsVersionId);
 
   async function refreshInstalledMods(profileId: string) {
+    setModsLoads((count) => count + 1);
     try {
       setInstalledMods(
         await invoke<InstalledMod[]>("list_profile_mods", { profileId }),
       );
     } catch (error) {
       setModsError(errorMessage(error));
+    } finally {
+      setModsLoads((count) => count - 1);
     }
   }
 
@@ -654,7 +662,8 @@ function App() {
   }
 
   async function removeMod(fileName: string) {
-    if (!modsProfileId) return;
+    if (!modsProfileId || isRemovingMod) return;
+    setIsRemovingMod(true);
     try {
       await invoke("remove_profile_mod", {
         profileId: modsProfileId,
@@ -664,6 +673,8 @@ function App() {
       await refreshInstalledMods(modsProfileId);
     } catch (error) {
       setModsError(errorMessage(error));
+    } finally {
+      setIsRemovingMod(false);
     }
   }
 
@@ -732,6 +743,56 @@ function App() {
     }
   }
 
+  async function deleteProfile(deleteFiles: boolean) {
+    if (!profileToDelete || isDeletingProfile) return;
+    if (
+      activeInstallProfileId !== null ||
+      activeLaunchProfileId !== null ||
+      installingModId !== null ||
+      isRemovingMod ||
+      modsLoads > 0
+    ) {
+      setDeleteProfileError("Attends la fin des opérations en cours avant de supprimer un profil.");
+      return;
+    }
+
+    const profile = profileToDelete;
+    setIsDeletingProfile(true);
+    setDeleteProfileError(null);
+    try {
+      if (deleteFiles) {
+        await invoke("remove_profile_files", { profileId: profile.id });
+      }
+
+      const nextProfiles = profiles.filter((item) => item.id !== profile.id);
+      const wasSelected = selectedProfileId === profile.id;
+      setProfiles(nextProfiles);
+      if (wasSelected) {
+        setSelectedProfileId(null);
+        setInstalledMods([]);
+        setModResults([]);
+        setModsError(null);
+        setModsMessage(null);
+      }
+      try {
+        window.localStorage.setItem(PROFILES_KEY, JSON.stringify(nextProfiles));
+        if (wasSelected) window.localStorage.removeItem(SELECTED_PROFILE_KEY);
+        setStorageError(null);
+      } catch {
+        setStorageError(
+          "Le profil a été retiré de cette session, mais la suppression n’a pas pu être enregistrée. Il peut réapparaître au redémarrage.",
+        );
+      }
+      setProfileToDelete(null);
+    } catch (error) {
+      setDeleteProfileError(
+        `Suppression impossible : ${errorMessage(error)}. Certains fichiers ont peut-être déjà été supprimés ; le profil est conservé.`,
+      );
+    } finally {
+      setIsDeletingProfile(false);
+    }
+  }
+
   const viewCopy: Record<View, { title: string; subtitle: string }> = {
     home: {
       title: "Ton espace de jeu",
@@ -753,7 +814,7 @@ function App() {
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
+      <aside className="sidebar" inert={profileToDelete !== null}>
         <a className="brand" href="#" onClick={() => setActiveView("home")}>
           <span className="brand-mark" aria-hidden="true">
             N
@@ -792,7 +853,7 @@ function App() {
         </div>
       </aside>
 
-      <main className="main-content">
+      <main className="main-content" inert={profileToDelete !== null}>
         <header className="topbar">
           <div className="breadcrumb">
             NEKHIA <span>/</span>{" "}
@@ -1108,6 +1169,7 @@ function App() {
                           {new Date(profile.createdAt).toLocaleDateString(
                             "fr-FR",
                           )}
+                          {isInstalled ? " · installé" : ""}
                         </p>
                         <label
                           className="profile-version-label"
@@ -1207,11 +1269,7 @@ function App() {
                             </small>
                           </div>
                         )}
-                        {isInstalled && !isInstalling && (
-                          <p className="profile-installed-label">
-                            Version {versionId} installée
-                          </p>
-                        )}
+                        {(!isInstalled || isInstalling) && (
                         <button
                           className="button button-primary profile-install-button"
                           disabled={
@@ -1228,10 +1286,10 @@ function App() {
                             ? "Disponible dans l’application bureau"
                             : isInstalling
                             ? "Installation en cours…"
-                            : isInstalled
-                              ? `Réparer Minecraft ${versionId}`
-                              : `Installer Minecraft ${versionId || "…"}`}
+                            : `Installer Minecraft ${versionId || "…"}`}
                         </button>
+                        )}
+                        {isInstalled && !isInstalling && (
                         <button
                           className="button button-primary profile-launch-button"
                           disabled={
@@ -1254,18 +1312,9 @@ function App() {
                                     : progress
                                       ? getInstallProgressLabel(progress)
                                       : "Démarrage de Minecraft…"
-                                  : isInstalled
-                                    ? `Jouer à Minecraft ${versionId}`
-                                    : `Installe Minecraft ${versionId || "…"}`}
+                                  : `Jouer à Minecraft ${versionId}`}
                         </button>
-                        <button
-                          className="button button-outline"
-                          disabled={!isDesktopApp}
-                          onClick={() => void openProfileFolder(profile)}
-                          type="button"
-                        >
-                          Ouvrir le dossier (mods)
-                        </button>
+                        )}
                         <button
                           className={
                             profile.id === selectedProfileId
@@ -1279,6 +1328,52 @@ function App() {
                             ? "Profil actif"
                             : "Sélectionner ce profil"}
                         </button>
+                        <details className="profile-manage">
+                        <summary>Gérer</summary>
+                        <div className="profile-actions">
+                        {isInstalled && !isInstalling && (
+                          <button
+                            className="button button-outline"
+                            disabled={
+                              !isDesktopApp ||
+                              !versionId ||
+                              isLoadingVersions ||
+                              activeInstallProfileId !== null ||
+                              activeLaunchProfileId !== null
+                            }
+                            onClick={() => void installProfile(profile)}
+                            type="button"
+                          >
+                            Réparer
+                          </button>
+                        )}
+                        <button
+                          className="button button-outline"
+                          disabled={!isDesktopApp}
+                          onClick={() => void openProfileFolder(profile)}
+                          type="button"
+                        >
+                          Dossier
+                        </button>
+                        <button
+                          className="button button-outline profile-delete-button"
+                          disabled={
+                            activeInstallProfileId !== null ||
+                            activeLaunchProfileId !== null ||
+                            installingModId !== null ||
+                            isRemovingMod ||
+                            modsLoads > 0
+                          }
+                          onClick={() => {
+                            setDeleteProfileError(null);
+                            setProfileToDelete(profile);
+                          }}
+                          type="button"
+                        >
+                          Supprimer
+                        </button>
+                        </div>
+                        </details>
                       </div>
                     </article>
                     );
@@ -1415,6 +1510,7 @@ function App() {
                           </div>
                           <button
                             className="button button-outline"
+                            disabled={isRemovingMod || installingModId !== null}
                             onClick={() => void removeMod(installed.fileName)}
                             type="button"
                           >
@@ -1452,6 +1548,59 @@ function App() {
           )}
         </div>
       </main>
+
+      {profileToDelete && (
+        <div
+          className="dialog-backdrop"
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !isDeletingProfile) setProfileToDelete(null);
+          }}
+        >
+          <section
+            aria-labelledby="delete-profile-title"
+            aria-describedby="delete-profile-description"
+            aria-modal="true"
+            className="profile-dialog"
+            role="dialog"
+          >
+            <p className="eyebrow">SUPPRESSION</p>
+            <h2 id="delete-profile-title">Supprimer « {profileToDelete.name} » ?</h2>
+            <p className="dialog-description" id="delete-profile-description">
+              Tu peux conserver son dossier, ou supprimer définitivement ses mondes,
+              mods et réglages. Les fichiers Minecraft partagés ne sont pas supprimés.
+              Un dossier conservé ne sera plus accessible depuis la liste des profils.
+            </p>
+            {deleteProfileError && <p className="mods-error" role="alert">{deleteProfileError}</p>}
+            <div className="delete-profile-actions">
+              <button
+                autoFocus
+                className="button button-outline"
+                disabled={isDeletingProfile}
+                onClick={() => setProfileToDelete(null)}
+                type="button"
+              >
+                Annuler
+              </button>
+              <button
+                className="button button-outline"
+                disabled={isDeletingProfile}
+                onClick={() => void deleteProfile(false)}
+                type="button"
+              >
+                Supprimer le profil, garder les fichiers
+              </button>
+              <button
+                className="button button-danger"
+                disabled={!isDesktopApp || isDeletingProfile}
+                onClick={() => void deleteProfile(true)}
+                type="button"
+              >
+                {isDeletingProfile ? "Suppression…" : "Supprimer le profil et ses fichiers"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {isProfileDialogOpen && (
         <div

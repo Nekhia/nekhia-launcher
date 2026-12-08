@@ -769,7 +769,6 @@ async fn launch_minecraft_profile(
         }
     })
     .await;
-    launch_state.is_running.store(false, Ordering::Release);
 
     result.map_err(|error| format!("La tâche de lancement a échoué : {error}"))?
 }
@@ -791,6 +790,67 @@ fn open_profile_folder(app: AppHandle, profile_id: String) -> Result<(), String>
         .map_err(|error| format!("Impossible d’ouvrir le dossier du profil : {error}"))
 }
 
+fn remove_profile_directory(minecraft_dir: &Path, profile_id: &str) -> Result<(), String> {
+    validate_profile_id(profile_id)?;
+    let profiles_dir = minecraft_dir.join("profiles");
+    let profile_dir = profiles_dir.join(profile_id);
+    for path in [&profiles_dir, &profile_dir] {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(format!(
+                    "Impossible de vérifier {} : {error}",
+                    path.display()
+                ));
+            }
+        };
+        #[cfg(windows)]
+        let is_link = {
+            use std::os::windows::fs::MetadataExt;
+            metadata.file_attributes() & 0x400 != 0
+        };
+        #[cfg(not(windows))]
+        let is_link = metadata.file_type().is_symlink();
+        if is_link || !metadata.is_dir() {
+            return Err(format!(
+                "Suppression refusée : {} n’est pas un dossier ordinaire.",
+                path.display()
+            ));
+        }
+    }
+    fs::remove_dir_all(&profile_dir)
+        .map_err(|error| format!("Impossible de supprimer les fichiers du profil : {error}"))
+}
+
+#[tauri::command]
+async fn remove_profile_files(
+    app: AppHandle,
+    launch_state: tauri::State<'_, MinecraftLaunchState>,
+    profile_id: String,
+) -> Result<(), String> {
+    validate_profile_id(&profile_id)?;
+    let minecraft_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Impossible d’accéder au dossier de l’application : {error}"))?
+        .join("minecraft");
+    if launch_state
+        .is_running
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("Ferme Minecraft avant de supprimer les fichiers d’un profil.".to_string());
+    }
+    let active = launch_state.is_running.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = ResetMinecraftLaunchState(active);
+        remove_profile_directory(&minecraft_dir, &profile_id)
+    })
+    .await
+    .map_err(|error| format!("La suppression des fichiers a échoué : {error}"))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -801,6 +861,7 @@ pub fn run() {
             install_minecraft_profile,
             launch_minecraft_profile,
             open_profile_folder,
+            remove_profile_files,
             modrinth::search_modrinth_mods,
             modrinth::install_modrinth_mod,
             modrinth::list_profile_mods,
@@ -818,10 +879,41 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_java_major_version, parse_loader, supports_mojang_java_runtime,
-        validate_java_component, validate_offline_username, validate_profile_id,
-        validate_version_id,
+        parse_java_major_version, parse_loader, remove_profile_directory,
+        supports_mojang_java_runtime, validate_java_component, validate_offline_username,
+        validate_profile_id, validate_version_id,
     };
+
+    #[test]
+    fn removes_only_the_requested_profile_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "nekhia-profile-delete-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let profile_id = "123e4567-e89b-12d3-a456-426614174000";
+        let other_id = "123e4567-e89b-12d3-a456-426614174001";
+        let profile = root.join("profiles").join(profile_id);
+        let other = root.join("profiles").join(other_id);
+        std::fs::create_dir_all(profile.join("saves")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(profile.join("saves").join("world.dat"), b"world").unwrap();
+        std::fs::write(other.join("keep.txt"), b"keep").unwrap();
+        std::fs::write(root.join("shared.txt"), b"shared").unwrap();
+
+        assert!(remove_profile_directory(&root, "../outside").is_err());
+        assert!(profile.exists());
+        remove_profile_directory(&root, profile_id).unwrap();
+        assert!(!profile.exists());
+        assert!(other.join("keep.txt").is_file());
+        assert!(root.join("shared.txt").is_file());
+        remove_profile_directory(&root, profile_id).unwrap();
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn profile_id_must_be_a_uuid() {

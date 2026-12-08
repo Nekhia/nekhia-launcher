@@ -275,6 +275,28 @@ fn validate_profile_id(profile_id: &str) -> Result<(), String> {
     }
 }
 
+fn parse_server_address(address: &str) -> Result<(String, u16), String> {
+    let invalid = || {
+        "Adresse de serveur invalide (ex. play.exemple.fr ou play.exemple.fr:25566).".to_string()
+    };
+    let (host, port) = match address.trim().rsplit_once(':') {
+        Some((host, port)) => (host, port.parse::<u16>().map_err(|_| invalid())?),
+        None => (address.trim(), 25565),
+    };
+    let is_valid = port != 0
+        && !host.is_empty()
+        && !host.starts_with('-')
+        && host.len() <= 253
+        && host.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '.' || character == '-'
+        });
+    if is_valid {
+        Ok((host.to_string(), port))
+    } else {
+        Err(invalid())
+    }
+}
+
 fn validate_offline_username(username: &str) -> Result<(), String> {
     let is_valid = (3..=16).contains(&username.len())
         && username
@@ -665,9 +687,11 @@ async fn launch_minecraft_profile(
     profile_id: String,
     version_id: String,
     offline_username: Option<String>,
+    server: Option<String>,
 ) -> Result<(), String> {
     validate_profile_id(&profile_id)?;
     validate_version_id(&version_id)?;
+    let server = server.as_deref().map(parse_server_address).transpose()?;
     let account = match offline_username {
         Some(username) => {
             validate_offline_username(&username)?;
@@ -723,7 +747,14 @@ async fn launch_minecraft_profile(
         fs::create_dir_all(&game_directory).map_err(|error| {
             format!("Impossible de préparer le dossier du profil Minecraft : {error}")
         })?;
-        let launch_command = launcher
+        // Les versions récentes déclarent --quickPlayMultiplayer ; les anciennes utilisent --server.
+        let supports_quick_play =
+            format!("{:?}", version.arguments.game).contains("quickPlayMultiplayer");
+        let legacy_server = match (&server, supports_quick_play) {
+            (Some((host, port)), false) => Some((host.clone(), Some(*port))),
+            _ => None,
+        };
+        let mut launch_command = launcher
             .build_launch_command_from_version(
                 &version,
                 LaunchOptions {
@@ -732,10 +763,17 @@ async fn launch_minecraft_profile(
                     game_directory: Some(game_directory),
                     launcher_name: "NekhiaLauncher".to_string(),
                     launcher_version: env!("CARGO_PKG_VERSION").to_string(),
+                    server: legacy_server,
                     ..LaunchOptions::default()
                 },
             )
             .map_err(|error| format!("Impossible de préparer le lancement : {error}"))?;
+        if let (Some((host, port)), true) = (&server, supports_quick_play) {
+            launch_command.args.extend([
+                "--quickPlayMultiplayer".to_string(),
+                format!("{host}:{port}"),
+            ]);
+        }
         let mut process = Command::new(&launch_command.executable);
         process
             .args(&launch_command.args)
@@ -879,10 +917,27 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_java_major_version, parse_loader, remove_profile_directory,
+        parse_java_major_version, parse_loader, parse_server_address, remove_profile_directory,
         supports_mojang_java_runtime, validate_java_component, validate_offline_username,
         validate_profile_id, validate_version_id,
     };
+
+    #[test]
+    fn parses_server_addresses() {
+        assert_eq!(
+            parse_server_address("play.exemple.fr").unwrap(),
+            ("play.exemple.fr".to_string(), 25565)
+        );
+        assert_eq!(
+            parse_server_address(" 192.168.1.5:25566 ").unwrap(),
+            ("192.168.1.5".to_string(), 25566)
+        );
+        for invalid in [
+            "", "a b", "host:0", "host:abc", "--demo", "host:1:2", ":25565",
+        ] {
+            assert!(parse_server_address(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn removes_only_the_requested_profile_directory() {

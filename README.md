@@ -34,6 +34,8 @@ npm run build
 - Suppression d’un profil avec possibilité de conserver ou de supprimer
   définitivement ses mondes, mods et réglages ; les fichiers Minecraft partagés
   restent en place. Un dossier conservé n’apparaît plus dans la liste des profils.
+- Serveurs enregistrés localement (nom + adresse) et bouton « Rejoindre » qui
+  lance le profil sélectionné directement sur le serveur
 - Choix d’une version stable depuis le catalogue officiel de Minecraft
 - Installation des fichiers vanilla depuis les métadonnées officielles
 - Installation automatique du runtime Java requis depuis les fichiers Mojang,

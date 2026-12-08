@@ -106,6 +106,31 @@ type MinecraftVersionManifest = {
 
 const PROFILES_KEY = "nekhia-launcher.profiles";
 const SELECTED_PROFILE_KEY = "nekhia-launcher.selected-profile";
+const SERVERS_KEY = "nekhia-launcher.servers";
+
+type Server = { id: string; name: string; address: string };
+
+function isServerArray(value: unknown): value is Server[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item: unknown) =>
+        typeof item === "object" &&
+        item !== null &&
+        "id" in item &&
+        typeof item.id === "string" &&
+        "name" in item &&
+        typeof item.name === "string" &&
+        "address" in item &&
+        typeof item.address === "string",
+    )
+  );
+}
+
+function isValidServerAddress(address: string): boolean {
+  const match = /^([A-Za-z0-9][A-Za-z0-9.-]*)(?::(\d{1,5}))?$/.exec(address);
+  return match !== null && (match[2] === undefined || (Number(match[2]) > 0 && Number(match[2]) < 65536));
+}
 const VERSION_MANIFEST_URL =
   "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
@@ -244,6 +269,11 @@ function App() {
   const [modsError, setModsError] = useState<string | null>(null);
   const [modsMessage, setModsMessage] = useState<string | null>(null);
   const [offlineDraft, setOfflineDraft] = useState("");
+  const [servers, setServers] = useState<Server[]>([]);
+  const [serverName, setServerName] = useState("");
+  const [serverAddress, setServerAddress] = useState("");
+  const [serversError, setServersError] = useState<string | null>(null);
+  const [serverToDelete, setServerToDelete] = useState<Server | null>(null);
   const canLaunch = Boolean(minecraftAccount) || offlineUsername !== null;
 
   function enableOfflineMode() {
@@ -366,6 +396,43 @@ function App() {
 
   const selectedProfile =
     profiles.find((profile) => profile.id === selectedProfileId) ?? null;
+
+  useEffect(() => {
+    try {
+      const savedServers = window.localStorage.getItem(SERVERS_KEY);
+      if (savedServers !== null) {
+        const parsed: unknown = JSON.parse(savedServers);
+        if (!isServerArray(parsed)) throw new Error("Invalid server data.");
+        setServers(parsed);
+      }
+    } catch {
+      setServersError("Les serveurs enregistrés n’ont pas pu être lus.");
+    }
+  }, []);
+
+  function persistServers(nextServers: Server[]) {
+    setServers(nextServers);
+    try {
+      window.localStorage.setItem(SERVERS_KEY, JSON.stringify(nextServers));
+    } catch {
+      setServersError("Les serveurs n’ont pas pu être enregistrés sur cet appareil.");
+    }
+  }
+
+  function addServer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const name = serverName.trim();
+    const address = serverAddress.trim();
+    if (!name) return;
+    if (!isValidServerAddress(address)) {
+      setServersError("Adresse invalide (ex. play.exemple.fr ou play.exemple.fr:25566).");
+      return;
+    }
+    setServersError(null);
+    persistServers([...servers, { id: crypto.randomUUID(), name, address }]);
+    setServerName("");
+    setServerAddress("");
+  }
 
   function createProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -678,7 +745,7 @@ function App() {
     }
   }
 
-  async function launchProfile(profile: Profile) {
+  async function launchProfile(profile: Profile, server?: string) {
     const versionId = profile.versionId || latestRelease;
     if (!isDesktopApp || !canLaunch || activeLaunchProfileId !== null) {
       return;
@@ -717,6 +784,7 @@ function App() {
         profileId: profile.id,
         versionId: launchId,
         offlineUsername: minecraftAccount ? null : offlineUsername,
+        server: server ?? null,
       });
     } catch (error) {
       setLaunchError(
@@ -808,13 +876,13 @@ function App() {
     },
     servers: {
       title: "Serveurs",
-      subtitle: "Tes serveurs et l’auto-hébergement seront réunis ici.",
+      subtitle: "Enregistre tes serveurs et rejoins-les en un clic.",
     },
   };
 
   return (
     <div className="app-shell">
-      <aside className="sidebar" inert={profileToDelete !== null}>
+      <aside className="sidebar" inert={profileToDelete !== null || serverToDelete !== null}>
         <a className="brand" href="#" onClick={() => setActiveView("home")}>
           <span className="brand-mark" aria-hidden="true">
             N
@@ -853,7 +921,7 @@ function App() {
         </div>
       </aside>
 
-      <main className="main-content" inert={profileToDelete !== null}>
+      <main className="main-content" inert={profileToDelete !== null || serverToDelete !== null}>
         <header className="topbar">
           <div className="breadcrumb">
             NEKHIA <span>/</span>{" "}
@@ -1526,28 +1594,133 @@ function App() {
           )}
 
           {activeView === "servers" && (
-            <section className="coming-soon-card">
-              <div className="coming-soon-icon" aria-hidden="true">
-                ◉
-              </div>
-              <p className="eyebrow">FEUILLE DE ROUTE</p>
-              <h2>Tes serveurs, à portée de clic.</h2>
-              <p>
-                On commencera par enregistrer une adresse de serveur et la
-                rejoindre directement, puis viendra la création de serveurs
-                locaux.
-              </p>
-              <button
-                className="button button-outline"
-                onClick={() => setActiveView("home")}
-                type="button"
-              >
-                Retour à l’accueil
-              </button>
+            <section className="servers-section">
+              <form className="mods-search" onSubmit={addServer}>
+                <input
+                  aria-label="Nom du serveur"
+                  maxLength={40}
+                  onChange={(event) => setServerName(event.target.value)}
+                  placeholder="Nom (ex. Mon serveur)"
+                  value={serverName}
+                />
+                <input
+                  aria-label="Adresse du serveur"
+                  maxLength={260}
+                  onChange={(event) => setServerAddress(event.target.value)}
+                  placeholder="Adresse (ex. play.exemple.fr:25565)"
+                  value={serverAddress}
+                />
+                <button
+                  className="button button-primary"
+                  disabled={!serverName.trim() || !serverAddress.trim()}
+                  type="submit"
+                >
+                  Ajouter
+                </button>
+              </form>
+              {serversError && (
+                <p className="mods-error" role="alert">
+                  {serversError}
+                </p>
+              )}
+              {servers.length === 0 ? (
+                <p className="mods-hint">Aucun serveur enregistré.</p>
+              ) : (
+                <>
+                  <p className="mods-hint">
+                    {selectedProfile
+                      ? `Profil utilisé pour rejoindre : ${selectedProfile.name}.`
+                      : "Sélectionne un profil installé pour rejoindre un serveur."}
+                  </p>
+                  <ul className="mod-list">
+                    {servers.map((server) => {
+                      const serverVersionId =
+                        selectedProfile?.versionId || latestRelease || "";
+                      const canJoin =
+                        isDesktopApp &&
+                        canLaunch &&
+                        selectedProfile !== null &&
+                        isProfileInstalled(selectedProfile, serverVersionId) &&
+                        activeInstallProfileId === null &&
+                        activeLaunchProfileId === null;
+
+                      return (
+                        <li className="mod-row" key={server.id}>
+                          <div className="mod-info">
+                            <strong>{server.name}</strong>
+                            <span>{server.address}</span>
+                          </div>
+                          <button
+                            className="button button-primary"
+                            disabled={!canJoin}
+                            onClick={() =>
+                              selectedProfile &&
+                              void launchProfile(selectedProfile, server.address)
+                            }
+                            type="button"
+                          >
+                            Rejoindre
+                          </button>
+                          <button
+                            className="button button-outline"
+                            disabled={activeLaunchProfileId !== null}
+                            onClick={() => setServerToDelete(server)}
+                            type="button"
+                          >
+                            Supprimer
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </>
+              )}
             </section>
           )}
         </div>
       </main>
+
+      {serverToDelete && (
+        <div
+          className="dialog-backdrop"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") setServerToDelete(null);
+          }}
+        >
+          <section
+            aria-labelledby="delete-server-title"
+            aria-modal="true"
+            className="profile-dialog"
+            role="dialog"
+          >
+            <p className="eyebrow">SUPPRESSION</p>
+            <h2 id="delete-server-title">Supprimer « {serverToDelete.name} » ?</h2>
+            <p className="dialog-description">
+              Le serveur {serverToDelete.address} sera retiré de ta liste.
+            </p>
+            <div className="delete-profile-actions">
+              <button
+                autoFocus
+                className="button button-outline"
+                onClick={() => setServerToDelete(null)}
+                type="button"
+              >
+                Annuler
+              </button>
+              <button
+                className="button button-danger"
+                onClick={() => {
+                  persistServers(servers.filter((item) => item.id !== serverToDelete.id));
+                  setServerToDelete(null);
+                }}
+                type="button"
+              >
+                Supprimer
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
 
       {profileToDelete && (
         <div

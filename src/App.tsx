@@ -44,6 +44,24 @@ type InstallProgressUpdate = {
   completed?: number;
 };
 
+type ModHit = {
+  projectId: string;
+  title: string;
+  description: string;
+  iconUrl: string | null;
+  downloads: number;
+  author: string;
+};
+
+type InstalledMod = {
+  fileName: string;
+  size: number;
+};
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 type InstallProfileResult = {
   profileId: string;
   versionId: string;
@@ -201,6 +219,13 @@ function App() {
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [offlineUsername, setOfflineUsername] = useState<string | null>(null);
+  const [modsQuery, setModsQuery] = useState("");
+  const [modResults, setModResults] = useState<ModHit[]>([]);
+  const [installedMods, setInstalledMods] = useState<InstalledMod[]>([]);
+  const [isSearchingMods, setIsSearchingMods] = useState(false);
+  const [installingModId, setInstallingModId] = useState<string | null>(null);
+  const [modsError, setModsError] = useState<string | null>(null);
+  const [modsMessage, setModsMessage] = useState<string | null>(null);
   const [offlineDraft, setOfflineDraft] = useState("");
   const canLaunch = Boolean(minecraftAccount) || offlineUsername !== null;
 
@@ -489,6 +514,97 @@ function App() {
         completed: (previous?.completed ?? 0) + (isFileDone ? 1 : 0),
       };
     });
+  }
+
+  async function openProfileFolder(profile: Profile) {
+    try {
+      await invoke("open_profile_folder", { profileId: profile.id });
+    } catch (error) {
+      setLaunchError(
+        `Impossible d’ouvrir le dossier : ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  const modsProfileId = selectedProfile?.id ?? null;
+  const modsVersionId = selectedProfile
+    ? selectedProfile.versionId || latestRelease || ""
+    : "";
+  const modsLoader = selectedProfile?.loader ?? "vanilla";
+  const canManageMods =
+    isDesktopApp && modsLoader !== "vanilla" && Boolean(modsVersionId);
+
+  async function refreshInstalledMods(profileId: string) {
+    try {
+      setInstalledMods(
+        await invoke<InstalledMod[]>("list_profile_mods", { profileId }),
+      );
+    } catch (error) {
+      setModsError(errorMessage(error));
+    }
+  }
+
+  useEffect(() => {
+    if (activeView !== "mods" || !modsProfileId || !isDesktopApp) return;
+    void refreshInstalledMods(modsProfileId);
+  }, [activeView, modsProfileId, isDesktopApp]);
+
+  async function searchMods(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!canManageMods) return;
+
+    setIsSearchingMods(true);
+    setModsError(null);
+    setModsMessage(null);
+    try {
+      setModResults(
+        await invoke<ModHit[]>("search_modrinth_mods", {
+          query: modsQuery,
+          minecraftVersion: modsVersionId,
+          loader: modsLoader,
+        }),
+      );
+    } catch (error) {
+      setModsError(errorMessage(error));
+    } finally {
+      setIsSearchingMods(false);
+    }
+  }
+
+  async function installMod(hit: ModHit) {
+    if (!modsProfileId || !canManageMods || installingModId) return;
+
+    setInstallingModId(hit.projectId);
+    setModsError(null);
+    setModsMessage(null);
+    try {
+      const files = await invoke<string[]>("install_modrinth_mod", {
+        profileId: modsProfileId,
+        projectId: hit.projectId,
+        minecraftVersion: modsVersionId,
+        loader: modsLoader,
+      });
+      setModsMessage(`Installé : ${files.join(", ")}`);
+      await refreshInstalledMods(modsProfileId);
+    } catch (error) {
+      setModsError(errorMessage(error));
+    } finally {
+      setInstallingModId(null);
+    }
+  }
+
+  async function removeMod(fileName: string) {
+    if (!modsProfileId) return;
+    try {
+      await invoke("remove_profile_mod", {
+        profileId: modsProfileId,
+        fileName,
+      });
+      setModsMessage(`Supprimé : ${fileName}`);
+      await refreshInstalledMods(modsProfileId);
+    } catch (error) {
+      setModsError(errorMessage(error));
+    }
   }
 
   async function launchProfile(profile: Profile) {
@@ -1076,6 +1192,14 @@ function App() {
                                     : `Installe Minecraft ${versionId || "…"}`}
                         </button>
                         <button
+                          className="button button-outline"
+                          disabled={!isDesktopApp}
+                          onClick={() => void openProfileFolder(profile)}
+                          type="button"
+                        >
+                          Ouvrir le dossier (mods)
+                        </button>
+                        <button
                           className={
                             profile.id === selectedProfileId
                               ? "button button-outline selected-button"
@@ -1097,21 +1221,131 @@ function App() {
             </section>
           )}
 
-          {(activeView === "mods" || activeView === "servers") && (
+          {activeView === "mods" && (
+            <section className="mods-section">
+              <p className="eyebrow">MODS</p>
+              <h2>
+                {selectedProfile
+                  ? `Mods de « ${selectedProfile.name} »`
+                  : "Mods"}
+              </h2>
+              {!selectedProfile ? (
+                <p className="mods-hint">
+                  Sélectionne d’abord un profil dans l’onglet Profils.
+                </p>
+              ) : !canManageMods ? (
+                <p className="mods-hint">
+                  {isDesktopApp
+                    ? "Choisis le loader Fabric ou Quilt sur ce profil (onglet Profils) pour installer des mods."
+                    : "La gestion des mods est disponible dans l’application bureau."}
+                </p>
+              ) : (
+                <>
+                  <p className="mods-hint">
+                    Minecraft {modsVersionId} ·{" "}
+                    {modsLoader === "fabric" ? "Fabric" : "Quilt"} — source :
+                    Modrinth. Le profil doit être réinstallé avec ce loader
+                    avant de lancer le jeu.
+                  </p>
+                  <form className="mods-search" onSubmit={searchMods}>
+                    <input
+                      aria-label="Rechercher un mod"
+                      onChange={(event) => setModsQuery(event.target.value)}
+                      placeholder="Rechercher un mod (ex. sodium)"
+                      value={modsQuery}
+                    />
+                    <button
+                      className="button button-primary"
+                      disabled={isSearchingMods}
+                      type="submit"
+                    >
+                      {isSearchingMods ? "Recherche…" : "Rechercher"}
+                    </button>
+                  </form>
+                </>
+              )}
+              {modsError && (
+                <p className="mods-error" role="alert">
+                  {modsError}
+                </p>
+              )}
+              {modsMessage && <p className="mods-message">{modsMessage}</p>}
+
+              {canManageMods && modResults.length > 0 && (
+                <ul className="mod-list">
+                  {modResults.map((hit) => (
+                    <li className="mod-row" key={hit.projectId}>
+                      {hit.iconUrl ? (
+                        <img alt="" className="mod-icon" src={hit.iconUrl} />
+                      ) : (
+                        <span className="mod-icon" aria-hidden="true" />
+                      )}
+                      <div className="mod-info">
+                        <strong>{hit.title}</strong>
+                        <span>
+                          par {hit.author} ·{" "}
+                          {hit.downloads.toLocaleString("fr-FR")}{" "}
+                          téléchargements
+                        </span>
+                        <span>{hit.description}</span>
+                      </div>
+                      <button
+                        className="button button-outline"
+                        disabled={installingModId !== null}
+                        onClick={() => void installMod(hit)}
+                        type="button"
+                      >
+                        {installingModId === hit.projectId
+                          ? "Installation…"
+                          : "Installer"}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {selectedProfile && isDesktopApp && (
+                <>
+                  <h3>Mods installés ({installedMods.length})</h3>
+                  {installedMods.length === 0 ? (
+                    <p className="mods-hint">Aucun mod dans ce profil.</p>
+                  ) : (
+                    <ul className="mod-list">
+                      {installedMods.map((installed) => (
+                        <li className="mod-row" key={installed.fileName}>
+                          <div className="mod-info">
+                            <strong>{installed.fileName}</strong>
+                            <span>
+                              {(installed.size / (1024 * 1024)).toFixed(2)} Mo
+                            </span>
+                          </div>
+                          <button
+                            className="button button-outline"
+                            onClick={() => void removeMod(installed.fileName)}
+                            type="button"
+                          >
+                            Supprimer
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )}
+            </section>
+          )}
+
+          {activeView === "servers" && (
             <section className="coming-soon-card">
               <div className="coming-soon-icon" aria-hidden="true">
-                {activeView === "mods" ? "✳" : "◉"}
+                ◉
               </div>
               <p className="eyebrow">FEUILLE DE ROUTE</p>
-              <h2>
-                {activeView === "mods"
-                  ? "Des aventures à la carte."
-                  : "Tes serveurs, à portée de clic."}
-              </h2>
+              <h2>Tes serveurs, à portée de clic.</h2>
               <p>
-                {activeView === "mods"
-                  ? "La prochaine étape sera de choisir les versions de Minecraft et les modloaders, puis d’importer des packs."
-                  : "On commencera par enregistrer une adresse de serveur et la rejoindre directement, puis viendra la création de serveurs locaux."}
+                On commencera par enregistrer une adresse de serveur et la
+                rejoindre directement, puis viendra la création de serveurs
+                locaux.
               </p>
               <button
                 className="button button-outline"

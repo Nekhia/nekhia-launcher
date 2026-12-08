@@ -662,6 +662,78 @@ h3 {
   min-height: 330px;
 }
 
+.mods-section {
+  min-height: 330px;
+}
+
+.mods-hint {
+  color: var(--muted);
+}
+
+.mods-error {
+  color: #ff8f8f;
+}
+
+.mods-message {
+  color: var(--accent);
+}
+
+.mods-search {
+  display: flex;
+  gap: 10px;
+  margin: 14px 0;
+}
+
+.mods-search input {
+  flex: 1;
+  padding: 10px 12px;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.mod-list {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mod-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.mod-icon {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  background: var(--surface);
+  border-radius: 8px;
+}
+
+.mod-info {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mod-info span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .empty-state {
   display: flex;
   min-height: 330px;

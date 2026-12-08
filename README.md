@@ -37,8 +37,12 @@ npm run build
   avec vérification des tailles et empreintes SHA-1
 - Connexion Microsoft sécurisée avec PKCE et vérification du profil Minecraft Java
 - Lancement d’un profil vanilla avec un dossier de jeu isolé par profil
-- Écrans de départ pour les mods et les serveurs
-- Mods et serveurs à venir
+- Barre de progression de l’installation avec pourcentage
+- Mode test hors ligne (pseudo local) en attendant l’approbation Microsoft de l’API Minecraft
+- Loaders Fabric et Quilt par profil
+- Mods Modrinth : recherche, installation avec dépendances (taille et SHA-1
+  vérifiées), liste et suppression ; bouton d’ouverture du dossier du profil
+- Forge, NeoForge, modpacks et serveurs à venir
 
 L’installation vanilla récupère le client, les bibliothèques, les ressources et
 les fichiers natifs dans le dossier de données de l’application. La connexion

@@ -23,9 +23,11 @@ use std::{
     },
 };
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 
 mod java_runtime;
 mod microsoft_auth;
+mod modrinth;
 
 #[derive(Default)]
 struct MinecraftLaunchState {
@@ -651,6 +653,23 @@ async fn launch_minecraft_profile(
     result.map_err(|error| format!("La tâche de lancement a échoué : {error}"))?
 }
 
+#[tauri::command]
+fn open_profile_folder(app: AppHandle, profile_id: String) -> Result<(), String> {
+    validate_profile_id(&profile_id)?;
+    let game_directory = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("Impossible d’accéder au dossier de l’application : {error}"))?
+        .join("minecraft")
+        .join("profiles")
+        .join(&profile_id);
+    fs::create_dir_all(game_directory.join("mods"))
+        .map_err(|error| format!("Impossible de préparer le dossier du profil : {error}"))?;
+    app.opener()
+        .open_path(game_directory.to_string_lossy(), None::<&str>)
+        .map_err(|error| format!("Impossible d’ouvrir le dossier du profil : {error}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -660,6 +679,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             install_minecraft_profile,
             launch_minecraft_profile,
+            open_profile_folder,
+            modrinth::search_modrinth_mods,
+            modrinth::install_modrinth_mod,
+            modrinth::list_profile_mods,
+            modrinth::remove_profile_mod,
             microsoft_auth::begin_microsoft_login,
             microsoft_auth::complete_microsoft_login,
             microsoft_auth::cancel_microsoft_login,

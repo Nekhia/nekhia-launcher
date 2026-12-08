@@ -827,24 +827,41 @@ h3 {
   font-size: 10px;
 }
 
-.profile-install-progress progress {
+.install-bar {
+  position: relative;
   width: 100%;
   height: 6px;
   overflow: hidden;
-  border: 0;
-  border-radius: 6px;
-  background: #303a32;
-  accent-color: var(--accent);
-}
-
-.profile-install-progress progress::-webkit-progress-bar {
   border-radius: 6px;
   background: #303a32;
 }
 
-.profile-install-progress progress::-webkit-progress-value {
+.install-bar.indeterminate::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
   border-radius: 6px;
   background: var(--accent);
+  opacity: 0.5;
+  animation: install-bar-slide 1.2s ease-in-out infinite;
+}
+
+.install-bar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 6px;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+
+@keyframes install-bar-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
 }
 
 .profile-install-progress small {

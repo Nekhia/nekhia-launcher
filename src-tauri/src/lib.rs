@@ -1,6 +1,10 @@
 use mc_launcher_core::{
     account::Account,
     core::version::VersionJson,
+    install::{
+        assets::{AssetIndexJson, asset_index_path},
+        vanilla::plan_vanilla_downloads,
+    },
     prelude::{InstallRequest, LaunchOptions, Launcher, ProgressEvent},
     progress::InstallStage,
 };
@@ -42,6 +46,90 @@ struct InstallProgressUpdate {
     task_label: Option<String>,
     received: Option<u64>,
     total: Option<u64>,
+    percent: Option<u8>,
+}
+
+// Libraries and the client jar take this share of the overall bar; assets take the rest.
+const LIBRARIES_PROGRESS_SHARE: f64 = 20.0;
+
+struct InstallTracker {
+    minecraft_dir: PathBuf,
+    version_id: String,
+    libraries_total: Option<usize>,
+    libraries_done: usize,
+    assets_total: Option<usize>,
+    assets_done: usize,
+}
+
+impl InstallTracker {
+    fn new(minecraft_dir: PathBuf, version_id: String) -> Self {
+        Self {
+            minecraft_dir,
+            version_id,
+            libraries_total: None,
+            libraries_done: 0,
+            assets_total: None,
+            assets_done: 0,
+        }
+    }
+
+    fn observe(&mut self, launcher: &Launcher, event: &ProgressEvent) -> Option<u8> {
+        let (label, finished) = match event {
+            ProgressEvent::TaskStarted { label, .. } => (label, false),
+            ProgressEvent::TaskSkipped { label, .. } | ProgressEvent::TaskFinished { label } => {
+                (label, true)
+            }
+            _ => return self.percent(),
+        };
+        let is_asset_object = label.starts_with("asset ");
+        let is_asset_index = label.starts_with("assets index");
+
+        if self.libraries_total.is_none() {
+            self.libraries_total =
+                launcher
+                    .load_version(&self.version_id)
+                    .ok()
+                    .and_then(|version| {
+                        plan_vanilla_downloads(&version, &self.minecraft_dir)
+                            .ok()
+                            .map(|plan| plan.tasks.len())
+                    });
+        }
+
+        if finished {
+            if is_asset_object {
+                self.assets_done += 1;
+            } else {
+                self.libraries_done += 1;
+            }
+        }
+        if finished && is_asset_index {
+            self.assets_total = self.read_assets_total(launcher);
+        }
+        self.percent()
+    }
+
+    fn read_assets_total(&self, launcher: &Launcher) -> Option<usize> {
+        let version = launcher.load_version(&self.version_id).ok()?;
+        let index_id = version.asset_index?.id;
+        let bytes = fs::read(asset_index_path(&self.minecraft_dir, &index_id)).ok()?;
+        let index: AssetIndexJson = serde_json::from_slice(&bytes).ok()?;
+        Some(index.objects.len())
+    }
+
+    fn percent(&self) -> Option<u8> {
+        let libraries_total = self.libraries_total?.max(1);
+        let libraries_ratio = (self.libraries_done as f64 / libraries_total as f64).min(1.0);
+        let percent = match self.assets_total {
+            None => LIBRARIES_PROGRESS_SHARE * libraries_ratio,
+            Some(0) => 100.0,
+            Some(assets_total) => {
+                let assets_ratio = (self.assets_done as f64 / assets_total as f64).min(1.0);
+                LIBRARIES_PROGRESS_SHARE + (100.0 - LIBRARIES_PROGRESS_SHARE) * assets_ratio
+            }
+        };
+        Some(percent.floor().min(100.0) as u8)
+    }
 }
 
 #[derive(Serialize)]
@@ -331,6 +419,7 @@ fn progress_update(
         task_label,
         received,
         total,
+        percent: None,
     }
 }
 
@@ -354,8 +443,14 @@ async fn install_minecraft_profile(
     let event_version_id = version_id.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut reporter = |event| {
-            let update = progress_update(&event_profile_id, &event_version_id, event);
+        let mut tracker = InstallTracker::new(
+            launcher.minecraft_dir().to_path_buf(),
+            event_version_id.clone(),
+        );
+        let mut reporter = |event: ProgressEvent| {
+            let percent = tracker.observe(&launcher, &event);
+            let mut update = progress_update(&event_profile_id, &event_version_id, event);
+            update.percent = percent;
             if let Err(error) = event_app.emit("minecraft-install-progress", update) {
                 eprintln!("Impossible d’envoyer la progression d’installation : {error}");
             }

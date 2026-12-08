@@ -21,6 +21,8 @@ type InstallProgressUpdate = {
   taskLabel: string | null;
   received: number | null;
   total: number | null;
+  percent?: number | null;
+  completed?: number;
 };
 
 type InstallProfileResult = {
@@ -111,15 +113,6 @@ function getInstallProgressLabel(progress: InstallProgressUpdate): string {
     default:
       return "Installation des fichiers de Minecraft…";
   }
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} o`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-  if (bytes < 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
-  }
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} Go`;
 }
 
 function isMinecraftVersionManifest(
@@ -376,7 +369,7 @@ function App() {
             payload.profileId === profile.id &&
             payload.versionId === versionId
           ) {
-            setActiveInstallProgress(payload);
+            trackInstallProgress(payload);
           }
         },
       );
@@ -416,6 +409,26 @@ function App() {
     }
   }
 
+  function trackInstallProgress(payload: InstallProgressUpdate) {
+    const isFileDone =
+      payload.stage === "TaskFinished" || payload.stage === "TaskSkipped";
+    setActiveInstallProgress((previous) => {
+      const sameInstall =
+        previous?.profileId === payload.profileId &&
+        previous?.versionId === payload.versionId;
+      const previousPercent = sameInstall ? (previous?.percent ?? null) : null;
+      const percent =
+        payload.percent == null
+          ? previousPercent
+          : Math.max(payload.percent, previousPercent ?? 0);
+      return {
+        ...payload,
+        percent,
+        completed: (previous?.completed ?? 0) + (isFileDone ? 1 : 0),
+      };
+    });
+  }
+
   async function launchProfile(profile: Profile) {
     const versionId = profile.versionId || latestRelease;
     if (!isDesktopApp || !minecraftAccount || activeLaunchProfileId !== null) {
@@ -437,7 +450,7 @@ function App() {
         "minecraft-install-progress",
         ({ payload }) => {
           if (payload.profileId === profile.id && payload.versionId === versionId) {
-            setActiveInstallProgress(payload);
+            trackInstallProgress(payload);
           }
         },
       );
@@ -791,15 +804,7 @@ function App() {
                       activeInstallProgress?.profileId === profile.id
                         ? activeInstallProgress
                         : null;
-                    const progressPercent =
-                      progress?.total && progress.total > 0
-                        ? Math.min(
-                            100,
-                            Math.floor(
-                              ((progress.received ?? 0) / progress.total) * 100,
-                            ),
-                          )
-                        : undefined;
+                    const overallPercent = progress?.percent ?? null;
 
                     return (
                       <article
@@ -875,18 +880,22 @@ function App() {
                             role="status"
                           >
                             <span>{getInstallProgressLabel(progress)}</span>
-                            <progress
-                              max={100}
-                              value={progressPercent}
-                            />
-                            {progress.received !== null &&
-                              progress.total !== null &&
-                              progress.total > 0 && (
-                                <small>
-                                  {formatBytes(progress.received)} /{" "}
-                                  {formatBytes(progress.total)}
-                                </small>
+                            <div
+                              className={`install-bar ${overallPercent === null ? "indeterminate" : ""}`}
+                              aria-hidden="true"
+                            >
+                              {overallPercent !== null && (
+                                <div
+                                  className="install-bar-fill"
+                                  style={{ width: `${overallPercent}%` }}
+                                />
                               )}
+                            </div>
+                            <small>
+                              {overallPercent !== null && `${overallPercent} %`}
+                              {(progress.completed ?? 0) > 0 &&
+                                ` · ${progress.completed} fichiers traités`}
+                            </small>
                           </div>
                         )}
                         {isInstalled && !isInstalling && (

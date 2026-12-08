@@ -174,7 +174,21 @@ function App() {
     useState<MinecraftAccount | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [offlineUsername, setOfflineUsername] = useState<string | null>(null);
+  const [offlineDraft, setOfflineDraft] = useState("");
+  const canLaunch = Boolean(minecraftAccount) || offlineUsername !== null;
 
+  function enableOfflineMode() {
+    const username = offlineDraft.trim();
+    if (!/^\w{3,16}$/.test(username)) {
+      setAuthError(
+        "Le pseudo hors ligne doit faire 3 à 16 caractères (lettres, chiffres ou _).",
+      );
+      return;
+    }
+    setAuthError(null);
+    setOfflineUsername(username);
+  }
   async function signInWithMicrosoft() {
     if (!isDesktopApp || isAuthenticating) return;
 
@@ -431,7 +445,7 @@ function App() {
 
   async function launchProfile(profile: Profile) {
     const versionId = profile.versionId || latestRelease;
-    if (!isDesktopApp || !minecraftAccount || activeLaunchProfileId !== null) {
+    if (!isDesktopApp || !canLaunch || activeLaunchProfileId !== null) {
       return;
     }
     if (!versionId || profile.installedVersionId !== versionId) {
@@ -466,6 +480,7 @@ function App() {
       await invoke("launch_minecraft_profile", {
         profileId: profile.id,
         versionId,
+        offlineUsername: minecraftAccount ? null : offlineUsername,
       });
     } catch (error) {
       setLaunchError(
@@ -759,6 +774,43 @@ function App() {
                         : "Connexion dans l’application bureau"}
                   </button>
                 )}
+                {!minecraftAccount && (
+                  <div className="offline-mode">
+                    {offlineUsername ? (
+                      <>
+                        <span>Mode test hors ligne : {offlineUsername}</span>
+                        <button
+                          className="button button-outline"
+                          onClick={() => setOfflineUsername(null)}
+                          type="button"
+                        >
+                          Quitter
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <input
+                          aria-label="Pseudo hors ligne"
+                          maxLength={16}
+                          onChange={(event) => setOfflineDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") enableOfflineMode();
+                          }}
+                          placeholder="Pseudo de test"
+                          value={offlineDraft}
+                        />
+                        <button
+                          className="button button-outline"
+                          disabled={!isDesktopApp}
+                          onClick={enableOfflineMode}
+                          type="button"
+                        >
+                          Mode test hors ligne
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
               </section>
             </div>
           )}
@@ -927,8 +979,7 @@ function App() {
                           className="button button-primary profile-launch-button"
                           disabled={
                               !isDesktopApp ||
-                              !minecraftAccount ||
-                              !isInstalled ||
+                              !canLaunch ||
                               isLoadingVersions ||
                               activeInstallProfileId !== null ||
                               activeLaunchProfileId !== null
@@ -938,8 +989,8 @@ function App() {
                         >
                           {!isDesktopApp
                               ? "Disponible dans l’application bureau"
-                              : !minecraftAccount
-                                ? "Connexion Microsoft requise"
+                              : !canLaunch
+                                ? "Connexion requise"
                                 : isLaunching
                                   ? isMinecraftRunning
                                     ? "Minecraft est en cours…"

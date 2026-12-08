@@ -573,6 +573,31 @@ h3 {
   background: #171e19;
 }
 
+.launch-bar {
+  flex-wrap: wrap;
+}
+
+.offline-mode {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid #2a342c;
+  color: #b7c3b9;
+  font-size: 12px;
+}
+
+.offline-mode input {
+  min-width: 0;
+  flex: 1;
+  padding: 8px 10px;
+  border: 1px solid #2a342c;
+  border-radius: 8px;
+  background: #101510;
+  color: inherit;
+}
+
 .launch-copy {
   display: flex;
   align-items: center;

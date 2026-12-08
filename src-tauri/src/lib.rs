@@ -164,6 +164,21 @@ fn validate_profile_id(profile_id: &str) -> Result<(), String> {
     }
 }
 
+fn validate_offline_username(username: &str) -> Result<(), String> {
+    let is_valid = (3..=16).contains(&username.len())
+        && username
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    if is_valid {
+        Ok(())
+    } else {
+        Err(
+            "Le pseudo hors ligne doit faire 3 à 16 caractères (lettres, chiffres ou _)."
+                .to_string(),
+        )
+    }
+}
+
 fn validate_version_id(version_id: &str) -> Result<(), String> {
     let valid = !version_id.is_empty()
         && version_id.len() <= 64
@@ -499,10 +514,24 @@ async fn launch_minecraft_profile(
     launch_state: tauri::State<'_, MinecraftLaunchState>,
     profile_id: String,
     version_id: String,
+    offline_username: Option<String>,
 ) -> Result<(), String> {
     validate_profile_id(&profile_id)?;
     validate_version_id(&version_id)?;
-    let credentials = microsoft_auth::get_launch_credentials(&auth_state)?;
+    let account = match offline_username {
+        Some(username) => {
+            validate_offline_username(&username)?;
+            Account::offline(username)
+        }
+        None => {
+            let credentials = microsoft_auth::get_launch_credentials(&auth_state)?;
+            Account::Microsoft {
+                username: credentials.username,
+                uuid: credentials.uuid,
+                access_token: credentials.access_token,
+            }
+        }
+    };
     let minecraft_dir = app
         .path()
         .app_data_dir()
@@ -548,11 +577,7 @@ async fn launch_minecraft_profile(
             .build_launch_command_from_version(
                 &version,
                 LaunchOptions {
-                    account: Account::Microsoft {
-                        username: credentials.username,
-                        uuid: credentials.uuid,
-                        access_token: credentials.access_token,
-                    },
+                    account,
                     java_executable: Some(java_executable.clone()),
                     game_directory: Some(game_directory),
                     launcher_name: "NekhiaLauncher".to_string(),
@@ -622,7 +647,7 @@ pub fn run() {
 mod tests {
     use super::{
         parse_java_major_version, supports_mojang_java_runtime, validate_java_component,
-        validate_profile_id, validate_version_id,
+        validate_offline_username, validate_profile_id, validate_version_id,
     };
 
     #[test]
@@ -635,6 +660,13 @@ mod tests {
     fn version_id_cannot_be_a_path() {
         assert!(validate_version_id("1.21.11").is_ok());
         assert!(validate_version_id("../outside").is_err());
+    }
+
+    #[test]
+    fn offline_username_follows_minecraft_rules() {
+        assert!(validate_offline_username("Steve_01").is_ok());
+        assert!(validate_offline_username("ab").is_err());
+        assert!(validate_offline_username("name with space").is_err());
     }
 
     #[test]
